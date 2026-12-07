@@ -1,0 +1,5 @@
+# Shell scripts run inside the Linux containers (entrypoints, the database
+# setup, backups). Git for Windows converts line endings to CRLF on checkout by
+# default, and a script with CRLF does not start ("/bin/sh^M: not found"), so
+# the containers would fail on a fresh clone. Kept LF on every checkout.
+*.sh text eol=lf

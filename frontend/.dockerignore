@@ -1,0 +1,24 @@
+node_modules/
+dist/
+.env
+.env.*
+*.swp
+*.swo
+.git/
+.gitignore
+
+# Test tooling does not belong in the runtime image: it only enlarges the
+# build context (the e2e video fixture is binary), and none of it is used by
+# the app.
+e2e/
+playwright.config.ts
+playwright-report/
+test-results/
+**/*.test.ts
+**/*.test.tsx
+src/test/
+coverage/
+
+# A developer's TypeScript build info would let `tsc -b` in the image consider
+# itself up to date and skip type-checking.
+**/*.tsbuildinfo

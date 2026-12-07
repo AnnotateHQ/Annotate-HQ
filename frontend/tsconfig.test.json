@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    // The unit tests run in Node, so they may use newer built-ins (Array.prototype.at) and
+    // Node modules.
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client", "vitest/globals", "node"]
+  },
+  "include": ["src"],
+  "exclude": []
+}

@@ -1,0 +1,101 @@
+[build-system]
+# The version the Dockerfile installs, so a build does not take whatever
+# setuptools is newest that day.
+requires = ["setuptools==84.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "annotatehq-backend"
+version = "1.0.0"
+description = "Annotate HQ: Annotation Platform API"
+requires-python = ">=3.11"
+
+dependencies = [
+    # 0.139 at least: every route uses Depends(get_db, scope="function").
+    "fastapi>=0.139",
+    "uvicorn[standard]>=0.30.0",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "asyncpg>=0.30.0",
+    "alembic>=1.13.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "pyjwt>=2.10",
+    "bcrypt>=4.0.0",
+    "python-multipart>=0.0.32",
+    "redis>=5.0.0",
+    "celery>=5.4.0",
+    "httpx>=0.27.0",
+    "email-validator>=2.1.0",
+    # The tracking worker draws shapes as masks for the AI service.
+    "pillow>=12.0",
+    # CT scans: reading DICOM series and NIfTI files, and their voxels
+    # (services/scan_service.py).
+    "numpy>=1.26",
+    "SimpleITK>=2.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.5.0",
+    "mypy>=1.10.0",
+    "celery-types>=0.22.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "I", "W", "UP", "B", "RUF",
+    "ASYNC", "BLE", "S110", "S112", "PT",
+]
+ignore = [
+    "E501",  # long lines OK by project convention
+    # The (str, Enum) mixins are deliberate: StrEnum changes str()/format()
+    # behavior and interacts with SAEnum name-vs-value storage.
+    "UP042",
+    # A timeout parameter on an async function: each one here is passed on, to
+    # httpx as its per-phase limits (connect, read, write) or to an ffmpeg run
+    # as the deadline after which the process is killed, and each has its own
+    # default. Replacing them with asyncio.timeout() at every caller would
+    # change many signatures for no change in behaviour.
+    "ASYNC109",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# These rules are about production code: blocking calls on an event loop,
+# broad except clauses and silently ignored errors.
+"tests/**" = ["ASYNC", "BLE", "S"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency-injection defaults are evaluated once by the framework,
+# not per-call; without this, B008 flags every route signature.
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Form",
+    "fastapi.Body",
+    "fastapi.File",
+    "fastapi.Header",
+    "fastapi.Path",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+# A misspelt marker is an error, and the summary names every test that did not
+# simply pass (skipped, failed, errored, xfailed).
+addopts = "--strict-markers -ra"
+
+[tool.mypy]
+python_version = "3.11"
+# Every package that src imports ships type information (Celery through
+# celery-types), so an import mypy cannot follow is an error. A package
+# without types would get its own [[tool.mypy.overrides]] entry with
+# ignore_missing_imports.
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true

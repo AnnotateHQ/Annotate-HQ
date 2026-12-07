@@ -1,0 +1,18 @@
+# Exact versions of the backend's development tools (the dev extra in
+# pyproject.toml) and what they pull in, applied in CI on top of
+# constraints.txt so that a new release of a linter, type checker or test
+# runner cannot fail a build that changed nothing. Regenerate after a
+# deliberate upgrade from `pip freeze` in a container that installed ".[dev]",
+# keeping the lines that are not already in constraints.txt.
+ast_serialize==0.13.1
+celery-types==0.26.0
+iniconfig==2.3.1
+librt==0.17.0
+mypy==2.4.1
+mypy_extensions==1.2.0
+pathspec==1.1.1
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
+ruff==0.17.6

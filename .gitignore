@@ -1,0 +1,77 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environment: every variant is ignored and only the committed template is
+# allowed through, so a real secrets file can never be added by accident.
+.env
+.env.*
+*.env
+!.env.production.example
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Node
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Docker volumes
+uploads/
+hls/
+
+# Database
+*.db
+*.sqlite3
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Secrets
+*.pem
+
+# Playwright (e2e) artifacts
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+frontend/playwright/.cache/
+
+# Playwright shared-login token written by global-setup
+frontend/e2e/.auth/
+
+# Backups produced by infrastructure/scripts/backup-*.sh: database dumps and
+# media archives must never land in git (size, and they hold real user data).
+backups/
+
+# Overlay clips from infrastructure/scripts/overlay-coco-on-video.py, and any
+# other video dropped at the repo root. Both are video-sized and reproducible
+# from the export plus the source, so neither is worth committing: one stray
+# `git add -A` would otherwise put tens of MB in the history forever.
+# Root-anchored on purpose: frontend/e2e/fixtures/tiny.mp4 is a real fixture.
+*_overlay.mp4
+/*.mp4
+/*.mov
+/*.mkv
+/*.webm
+
+# Duplicate-code scan output (jscpd), generated locally
+.jscpd-report/

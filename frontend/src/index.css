@@ -1,0 +1,268 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* Every size is in rem, so the root font size scales text and spacing
+     together. It is the product of two factors.
+
+     --ui-scale grows with the width of the window, because on a large monitor
+     the interface is easiest to read at about 117% browser zoom. Below 1600px
+     it is 1, so laptops get the base sizes. From 1600px it is 17.5/16, and
+     from 1920px 18.75/16 (about 117%). CSS zoom or transform: scale would
+     break the editor, which maps pointer positions to video pixels, so the
+     root font size is used instead.
+
+     Outside the editor everything is drawn 10% larger again, which matches a
+     laptop browser at 110% zoom. The editor needs the room for the video and
+     keeps the plain factor (html.editor-scale, set by the editor page while
+     it is open). */
+  :root {
+    --ui-scale: 1;
+  }
+  @media (min-width: 1600px) {
+    :root {
+      --ui-scale: 1.09375;
+    }
+  }
+  @media (min-width: 1920px) {
+    :root {
+      --ui-scale: 1.171875;
+    }
+  }
+  html {
+    font-size: calc(110% * var(--ui-scale));
+  }
+  html.editor-scale {
+    font-size: calc(100% * var(--ui-scale));
+  }
+  /* The CT editor (editor-dark, set by the editor page): the browser's own
+     parts (scroll bars, lists, number arrows) in dark too, and a dark page
+     under everything. */
+  html.editor-dark {
+    color-scheme: dark;
+  }
+  html.editor-dark body {
+    background: #030712;
+  }
+  body {
+    @apply min-h-screen font-sans antialiased;
+    letter-spacing: -0.01em;
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+    background-attachment: fixed;
+  }
+  ::selection {
+    @apply bg-brand-600 text-white;
+  }
+  /* Custom scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply bg-slate-300 rounded-full;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-slate-400;
+  }
+}
+
+@layer components {
+  /* ── Buttons ── */
+  .btn {
+    @apply inline-flex items-center justify-center rounded px-3.5 py-1.5 text-sm font-medium tracking-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-brand-600 text-white hover:bg-brand-700 active:bg-brand-800 dark:bg-brand-500 dark:hover:bg-brand-400 dark:active:bg-brand-600;
+  }
+  .btn-secondary {
+    @apply btn border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 active:bg-slate-100 dark:border-slate-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:active:bg-gray-600;
+  }
+  .btn-danger {
+    @apply btn bg-red-600 text-white hover:bg-red-700;
+  }
+  .btn-ghost {
+    @apply btn text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white;
+  }
+
+  /* ── Form controls ── */
+  .input {
+    @apply block w-full rounded border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:border-slate-600 dark:bg-gray-950 dark:text-gray-100 dark:placeholder:text-gray-500 dark:focus:border-slate-400 dark:focus:ring-slate-400;
+  }
+  .label {
+    @apply block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1 dark:text-slate-400;
+  }
+  /* A select on the editor's dark panels (a CT's Thickness and Brush size).
+     It is styled here rather than left to the browser, because WebKit draws
+     its own white box under the white text. The arrow is the background
+     image, and the open list uses the dark color scheme too. */
+  .select-dark {
+    @apply appearance-none rounded border border-[#334155] bg-[#0f172a] py-0.5 pl-1 pr-5 text-white [color-scheme:dark];
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.3rem center;
+    background-size: 0.55rem;
+  }
+  .field-stack {
+    @apply space-y-1;
+  }
+  .field-label {
+    @apply block text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400;
+  }
+
+  /* ── Layout ── */
+  .card {
+    @apply rounded border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-gray-800;
+  }
+  .page-section {
+    @apply rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-gray-800;
+  }
+  /* The background of a section's header or a group row: a plain grey, set
+     apart from the white rows below it. */
+  .band {
+    @apply bg-neutral-200/70 dark:bg-gray-900;
+  }
+  /* Grey or light text on the grey is darker, so it reads as well as on white
+     (the dark editor keeps its own colours). */
+  .band:not(.editor-dark *) .text-slate-400,
+  .band:not(.editor-dark *) .text-gray-400,
+  .band:not(.editor-dark *) .section-subtext,
+  .band.text-slate-400:not(.editor-dark *) {
+    @apply text-slate-600;
+  }
+  .band:not(.editor-dark *) .text-slate-500,
+  .band:not(.editor-dark *) .text-gray-500,
+  .band.text-slate-500:not(.editor-dark *) {
+    @apply text-slate-700;
+  }
+
+  .page-section-header {
+    @apply flex items-center justify-between border-b border-slate-100 px-5 py-3 dark:border-slate-700;
+  }
+  /* On a grey header the line under it is darker, so it still shows when a
+     grey row comes next. */
+  .page-section-header.band {
+    @apply border-neutral-300 dark:border-slate-700;
+  }
+  .page-section-body {
+    @apply px-5 py-4;
+  }
+  .page-guide {
+    @apply rounded-lg border border-amber-200/60 bg-gradient-to-r from-amber-50/80 to-amber-50/30 px-4 py-3 text-sm text-amber-800 dark:border-amber-800/60 dark:from-amber-950/70 dark:to-amber-950/30 dark:text-amber-200;
+  }
+
+  /* ── Badges ── */
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold leading-tight tracking-wide;
+  }
+  .badge-brand {
+    @apply badge bg-brand-50 text-brand-700 border border-brand-200 dark:bg-brand-900 dark:text-brand-100 dark:border-brand-700;
+  }
+  .badge-amber {
+    @apply badge bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800;
+  }
+  .badge-red {
+    @apply badge bg-red-50 text-red-700 border border-red-200 dark:bg-red-950 dark:text-red-300 dark:border-red-800;
+  }
+  .badge-sky {
+    @apply badge bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800;
+  }
+  .badge-slate {
+    @apply badge bg-slate-100 text-slate-600 border border-slate-200 dark:bg-gray-700 dark:text-gray-200 dark:border-slate-600;
+  }
+  .badge-emerald {
+    @apply badge bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800;
+  }
+  .badge-purple {
+    @apply badge bg-purple-50 text-purple-700 border border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800;
+  }
+
+  /* ── Stat cards ── */
+  .stat-card {
+    @apply rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm text-center dark:border-slate-700 dark:bg-gray-800;
+  }
+  .stat-card-value {
+    @apply text-2xl font-bold text-slate-900 leading-none tabular-nums dark:text-white;
+  }
+  .stat-card-label {
+    @apply mt-1 text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-slate-400;
+  }
+
+  /* ── Section headings ── */
+  .section-heading {
+    @apply text-sm font-semibold text-slate-900 tracking-tight dark:text-white;
+  }
+  .section-subtext {
+    @apply text-xs text-slate-400 mt-0.5;
+  }
+  /* ── Mono ── */
+  .mono {
+    @apply font-mono text-xs text-slate-500 dark:text-slate-400;
+  }
+
+  /* ── Overlay / Backdrop ── */
+  .overlay-backdrop {
+    @apply fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center dark:bg-black/60;
+  }
+  .overlay-panel {
+    @apply relative w-full max-w-lg rounded-2xl bg-white shadow-xl border border-slate-200 dark:bg-gray-800 dark:border-slate-600 dark:text-gray-200;
+  }
+  .overlay-header {
+    @apply flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-700;
+  }
+  .overlay-body {
+    @apply px-5 py-4 max-h-[70vh] overflow-y-auto;
+  }
+  .overlay-footer {
+    @apply flex items-center justify-end gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-700;
+  }
+
+  /* ── Nav section labels ── */
+  /* A real heading for the links under it: in capitals, a size above the
+     links themselves, and without wide letter spacing, which makes the words
+     hard to read. */
+  /* A thin rule above each section but the first, so the sections read as
+     groups without the headers having to be large. */
+  .nav-section-label {
+    @apply mt-2.5 border-t border-slate-900/10 px-2.5 pt-2.5 pb-1.5 text-xs font-semibold uppercase leading-tight text-slate-500;
+  }
+  nav > .nav-section-label:first-child {
+    @apply mt-0 border-t-0;
+  }
+  /* A section nested in the one above (the workspaces of an organization),
+     indented from the left together with its rule. */
+  .nav-subsection {
+    @apply ml-3;
+  }
+
+  /* ── Toast ── */
+  /* Positioned by the stack in ToastContainer, not here, so that several
+     toasts are stacked instead of covering each other in one corner. */
+  .toast {
+    @apply pointer-events-auto flex max-w-full items-start gap-2 rounded-lg border px-4 py-2.5 text-sm font-medium shadow-lg transition-all [overflow-wrap:anywhere];
+  }
+  .toast-success {
+    @apply toast border-brand-200 bg-brand-50 text-brand-800 dark:border-brand-700 dark:bg-brand-900 dark:text-brand-100;
+  }
+  .toast-error {
+    @apply toast border-red-200 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200;
+  }
+  /* For a next step or a note, not a problem. */
+  .toast-info {
+    @apply toast border-slate-200 bg-white text-slate-700 dark:border-slate-600 dark:bg-gray-800 dark:text-gray-200;
+  }
+}
+
+/* The strip across the top saying the browser is not supported
+   (components/layout/BrowserNotice) is 2rem high. While it shows, pages sized
+   to fill the window are shortened to fit under it instead of running past
+   the bottom. */
+html.top-notice .h-screen {
+  height: calc(100vh - 2rem);
+}
+html.top-notice .min-h-screen {
+  min-height: calc(100vh - 2rem);
+}

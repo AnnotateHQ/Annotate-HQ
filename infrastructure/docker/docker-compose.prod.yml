@@ -1,0 +1,142 @@
+# Production overlay, layered on top of the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# The base file is developer-shaped: it mounts your source folders into the
+# containers and runs the API with live reload so edits apply instantly. A
+# server should run the code of the image that was built and tested, with no
+# reload watcher. This file turns those off, runs several API workers, and
+# moves uploaded video onto Docker-managed volumes, so it survives
+# `docker compose down` and does not depend on the folder layout of the
+# machine.
+#
+# Requires infrastructure/docker/.env (see ../envs/.env.production.example).
+#
+# CI uses this same file for its stack smoke test, so the images and storage
+# layout tested on every push are the ones a server runs.
+
+services:
+  backend:
+    # Development mode is off by default here, which turns on the startup
+    # checks in config.py. The base file defaults ANNOTATEHQ_DEBUG to true and
+    # the JWT secret to a placeholder published in this repository. Without
+    # this line, a server started with no .env would sign tokens with a secret
+    # anyone can read and accept sign-ups from anyone. With it, the backend
+    # refuses to start instead.
+    environment:
+      ANNOTATEHQ_DEBUG: "${ANNOTATEHQ_DEBUG:-false}"
+    # Code from the image, not from the host, and several workers instead of
+    # one reloading process. The image's entrypoint runs the migrations before
+    # the API starts.
+    # `!override` replaces the base list rather than adding to it. Otherwise
+    # the source-code bind mounts from the base file would still be merged in,
+    # and the container would run your working tree instead of the image.
+    volumes: !override
+      - uploads:/app/uploads
+      - hls:/app/hls
+    command: ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+    # Not published. Everything reaches the API through nginx (the frontend
+    # container), which applies the body limits and headers. The loopback
+    # port the base file publishes for development would bypass both, and
+    # requests to it come from the Docker gateway, an address the rate limiter
+    # trusts to report the client in X-Forwarded-For.
+    ports: !reset []
+    restart: always
+    # A limit on the API's memory. Without one, a burst of large requests
+    # could grow it until the machine runs out, and the kernel then kills
+    # whichever process it picks, the database included. With a limit, only
+    # this container is restarted. Raise it on a bigger machine.
+    mem_limit: ${ANNOTATEHQ_BACKEND_MEM_LIMIT:-6g}
+
+  # The same named volumes as the services that use them. The image already
+  # creates them owned by the app's account, so storage-init only checks.
+  storage-init:
+    volumes: !override
+      - uploads:/app/uploads
+      - hls:/app/hls
+
+  celery:
+    # Same check as the backend: the worker loads the same config module, so
+    # it must refuse the same placeholder passwords rather than start next to
+    # an API that refuses them. (It has no signing secret to check; see the
+    # base file.)
+    environment:
+      ANNOTATEHQ_DEBUG: "${ANNOTATEHQ_DEBUG:-false}"
+    volumes: !override
+      - uploads:/app/uploads
+      - hls:/app/hls
+    restart: always
+    # A memory limit, for the same reason as the API's. ffmpeg encoding the
+    # 2160p quality uses the most memory, and its use grows with the number of
+    # CPU cores: one 4K encode measured 4.4 GB on 24 cores (2.3 GB even at 8
+    # threads), and two run at once (--concurrency=2), so a 4g limit would
+    # kill a 4K upload part way through. This limit is a guard against
+    # runaway memory use, not a budget: lower it on a small machine only if
+    # nobody uploads 4K video.
+    mem_limit: ${ANNOTATEHQ_WORKER_MEM_LIMIT:-10g}
+
+  tracker:
+    environment:
+      ANNOTATEHQ_DEBUG: "${ANNOTATEHQ_DEBUG:-false}"
+    volumes: !override
+      - hls:/app/hls:ro
+      - uploads:/app/uploads
+    restart: always
+    mem_limit: ${ANNOTATEHQ_TRACKER_MEM_LIMIT:-6g}
+
+  # TotalSegmentator reads the scans from the streams volume, read-only.
+  totalseg:
+    volumes: !override
+      - hls:/app/hls:ro
+      - totalseg-models:/app/totalseg
+    restart: always
+    mem_limit: ${ANNOTATEHQ_TOTALSEG_MEM_LIMIT:-16g}
+
+  # On a server the app is reached through the HTTPS proxy in front of it,
+  # never directly. Published on every interface, port 3000 would serve the
+  # login form and the whole API over plain HTTP to the internet, and a host
+  # firewall does not help, because Docker's forwarding rules are applied
+  # before it. So the port is bound to the machine itself only, where a proxy
+  # on the same machine (Caddy, nginx) can reach it. Behind a load balancer
+  # on another machine, set ANNOTATEHQ_FRONTEND_BIND to this server's
+  # private address.
+  frontend:
+    restart: always
+    ports: !override
+      - "${ANNOTATEHQ_FRONTEND_BIND:-127.0.0.1}:3000:80"
+
+  # Nothing on a server talks to the database, Redis or the AI service from
+  # outside the Docker network: the backup scripts and every admin command go
+  # through `docker exec`. Their loopback ports exist for development, so here
+  # they are not published at all.
+  postgres:
+    restart: always
+    ports: !reset []
+    # The database superuser's password, required here. The app connects as
+    # annotatehq_app and never uses this password, so the app's own startup
+    # check cannot detect a default value; the dev default (annotatehq_dev) is
+    # published in this repository.
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in infrastructure/docker/.env}
+
+  redis:
+    restart: always
+    ports: !reset []
+
+  broker:
+    restart: always
+
+  sam2:
+    restart: always
+    ports: !reset []
+    # A memory limit, for the same reason as the API's. The service keeps up
+    # to six fine-tuned models besides its base ones and trains in the same
+    # process, so the default is generous. Its memory guard counts free
+    # memory under this limit, so near it new sessions get "busy, retry"
+    # instead of the container being stopped. Raise it on a machine without a
+    # graphics card that trains large models.
+    mem_limit: ${ANNOTATEHQ_SAM2_MEM_LIMIT:-24g}
+
+volumes:
+  uploads:
+  hls:

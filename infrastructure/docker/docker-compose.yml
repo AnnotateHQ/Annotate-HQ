@@ -1,0 +1,535 @@
+# Container logs are capped at 5 files of 20 MB per service. That keeps
+# several days of logs for investigating a problem without ever filling the
+# disk (Docker's json-file driver otherwise grows without limit).
+# docker-compose.aws.yml replaces this with CloudWatch. docker-compose.tls.yml
+# repeats the setting for its proxy, because YAML anchors do not work across
+# files.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16.14-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: annotatehq
+      # Override in a .env file in this directory (and set
+      # ANNOTATEHQ_DATABASE_URL to match).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-annotatehq_dev}
+      POSTGRES_DB: annotatehq
+      # Set (in production) to have the database create "annotatehq_app", an
+      # ordinary non-superuser role for the API to connect with, the first
+      # time it starts. See ../postgres/10-app-role.sh.
+      ANNOTATEHQ_APP_DB_PASSWORD: ${ANNOTATEHQ_APP_DB_PASSWORD:-}
+      # Likewise for "annotatehq_worker", the video worker's own role, which
+      # may only read datasets and write their processing state.
+      ANNOTATEHQ_WORKER_DB_PASSWORD: ${ANNOTATEHQ_WORKER_DB_PASSWORD:-}
+    ports:
+      # Bound to loopback: reachable from this machine (host-run tests, psql)
+      # but never from the network. Other containers use the Docker network.
+      - "127.0.0.1:5432:5432"
+    networks: [data, jobs]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../postgres/10-app-role.sh:/docker-entrypoint-initdb.d/10-app-role.sh:ro
+    healthcheck:
+      # Checks over TCP, not the Unix socket. While the image initialises the
+      # database (and runs 10-app-role.sh), a temporary server listens on the
+      # socket only, and the app must not start against that server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U annotatehq"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging: *default-logging
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    # Redis requires a password. Without one, anything that can reach the port
+    # (every container on this network, every account on this machine) can
+    # read the job queue, remove a revoked sign-in token from the revocation
+    # list, take over someone's AI session, or reset the rate limiter. The dev
+    # default below is public; production must set REDIS_PASSWORD, and the API
+    # refuses to start with the default (config.py). Use a URL-safe value
+    # (letters, digits, - and _), because it is embedded in
+    # ANNOTATEHQ_REDIS_URL.
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-annotatehq_dev_redis}
+    # Starts through the image's own entrypoint, which switches to the
+    # unprivileged `redis` user only when its first argument is
+    # `redis-server`. Started directly from `sh`, the server would run as root
+    # inside the container.
+    command: ["sh", "-c", "exec docker-entrypoint.sh redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks: [data]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      # Passes the password in REDISCLI_AUTH rather than with `-a`, because a
+      # command-line argument is visible to every account on the host in the
+      # process list (and this check runs every five seconds).
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging: *default-logging
+
+  # The video job queue, in a separate Redis. The video worker opens every
+  # uploaded file with ffmpeg. If the worker shared the `redis` service above,
+  # a file that exploited a flaw in ffmpeg could read the sign-in revocation
+  # list, reset the rate limiter or take over someone's AI session. Here it
+  # can reach only video jobs. The worker signs in as the `worker` user, which
+  # may queue and take jobs but may not reconfigure the server, make it
+  # connect elsewhere (MIGRATE, REPLICAOF), pause or disconnect the API's
+  # connections, or delete all data (-@dangerous -@admin). Lua scripts stay
+  # allowed: Celery's queue library takes its locks with a Lua script, and the
+  # worker stops at startup without them. The API signs in as the default
+  # user. The queue's memory is capped, so filling it cannot use up the
+  # machine's memory. Both of its networks are internal, with no route to the
+  # internet. Production must set BROKER_PASSWORD and BROKER_WORKER_PASSWORD
+  # (config.py refuses the defaults), with URL-safe values like the others.
+  broker:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    environment:
+      BROKER_PASSWORD: ${BROKER_PASSWORD:-annotatehq_dev_broker}
+      BROKER_WORKER_PASSWORD: ${BROKER_WORKER_PASSWORD:-annotatehq_dev_broker_worker}
+    command:
+      - sh
+      - -c
+      - >-
+        exec docker-entrypoint.sh redis-server
+        --requirepass "$$BROKER_PASSWORD"
+        --user worker on ">$$BROKER_WORKER_PASSWORD" "~*" "&*" "+@all" "-@dangerous" "-@admin"
+        --maxmemory 256mb --maxmemory-policy noeviction
+    networks: [queue, jobs]
+    volumes:
+      - brokerdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$BROKER_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging: *default-logging
+
+  # Makes the two video folders owned by the app's user account when that
+  # account cannot write to them, then exits. A fresh download has neither
+  # folder, and on Linux Docker creates a missing bind-mounted folder owned
+  # by root, where the app's non-root account cannot write (every upload
+  # would fail with "permission denied"). On Docker Desktop (Windows, Mac)
+  # the folders are already writable and nothing is changed.
+  storage-init:
+    # The backend's image, which the backend service builds.
+    image: ${COMPOSE_PROJECT_NAME:-docker}-backend
+    pull_policy: never
+    user: root
+    network_mode: none
+    restart: "no"
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        for d in /app/uploads /app/hls; do
+          if ! su -s /bin/sh annotatehq -c "test -w $$d"; then
+            if chown -R annotatehq:annotatehq "$$d"; then
+              echo "storage-init: $$d given to the app's account"
+            else
+              echo "storage-init: could not give $$d to the app's account: uploads will fail"
+            fi
+          fi
+        done
+        # Always succeeds, so the platform still starts. If a folder is
+        # still not writable, uploads fail with an error that gives the
+        # reason.
+        exit 0
+    volumes:
+      - ../../backend/uploads:/app/uploads
+      - ../../backend/hls:/app/hls
+
+  backend:
+    # The image is built here once and also used by storage-init, the video
+    # worker and the tracker. It is named after the Compose project, so two
+    # checkouts started under different project names never run each other's
+    # code.
+    build: ../../backend
+    image: ${COMPOSE_PROJECT_NAME:-docker}-backend
+    restart: unless-stopped
+    ports:
+      # Loopback only. The browser reaches the API through the frontend
+      # container's same-origin /api proxy on port 3000, never directly.
+      - "127.0.0.1:8000:8000"
+    # Env values fall back to dev defaults; override any of them in a .env
+    # file in this directory (see ../envs/.env.production.example). With
+    # DEBUG false, the backend refuses to start with the published default
+    # secrets and passwords (config.py).
+    environment:
+      ANNOTATEHQ_DATABASE_URL: ${ANNOTATEHQ_DATABASE_URL:-postgresql+asyncpg://annotatehq:annotatehq_dev@postgres:5432/annotatehq}
+      ANNOTATEHQ_REDIS_URL: ${ANNOTATEHQ_REDIS_URL:-redis://:${REDIS_PASSWORD:-annotatehq_dev_redis}@redis:6379/0}
+      ANNOTATEHQ_BROKER_URL: ${ANNOTATEHQ_BROKER_URL:-redis://:${BROKER_PASSWORD:-annotatehq_dev_broker}@broker:6379/0}
+      ANNOTATEHQ_DEBUG: "${ANNOTATEHQ_DEBUG:-true}"
+      ANNOTATEHQ_JWT_SECRET_KEY: ${ANNOTATEHQ_JWT_SECRET_KEY:-dev-only-change-in-production}
+      ANNOTATEHQ_CORS_ORIGINS: '${ANNOTATEHQ_CORS_ORIGINS:-["http://localhost:5173","http://localhost:3000","http://localhost"]}'
+      # Deliberately no default. When it is empty, config.py opens
+      # registration in development mode and closes it in production mode.
+      ANNOTATEHQ_ALLOW_REGISTRATION: "${ANNOTATEHQ_ALLOW_REGISTRATION:-}"
+      # On by default (it is the defence against password guessing). Set it to
+      # false only for the E2E suite, which drives the whole API from a single
+      # IP and would otherwise be throttled as if it were abuse.
+      ANNOTATEHQ_RATE_LIMIT_ENABLED: "${ANNOTATEHQ_RATE_LIMIT_ENABLED:-true}"
+      # Every browser request reaches the API through the frontend container,
+      # so without this setting the rate limiter sees a single caller and the
+      # whole team shares one set of limits (for example 60 failed sign-ins
+      # per minute for everyone). Trusting this stack's own network lets the
+      # API read the real client address from X-Forwarded-For.
+      #
+      # Only this stack's network is trusted (its range is fixed under
+      # `networks:` below), not Docker's whole private range 172.16.0.0/12.
+      # Office LANs and VPNs often use addresses in that range, and their
+      # clients would then count as trusted proxies: each could put any
+      # address in the header and never reach the sign-in rate limit.
+      # The network's gateway (.1) is deliberately included: a proxy running
+      # on the host itself (the HTTPS proxy) reaches nginx through it, and the
+      # X-Forwarded-For it sends has the real client address. For the same
+      # reason, port 3000 must never be reachable from the network without a
+      # proxy in front: a client arriving through Docker's port forwarding can
+      # appear to come from the gateway and put any address it likes in the
+      # header (the production file binds 3000 to the machine itself).
+      # Behind an AWS load balancer, add your VPC CIDR to this list.
+      ANNOTATEHQ_TRUSTED_PROXIES: '${ANNOTATEHQ_TRUSTED_PROXIES:-["${ANNOTATEHQ_DOCKER_SUBNET:-172.28.0.0/24}","127.0.0.1/32"]}'
+      ANNOTATEHQ_SAM2_SERVICE_URL: http://sam2:5000
+      ANNOTATEHQ_TOTALSEG_SERVICE_URL: http://totalseg:5000
+      # Largest video accepted, in whole GB. The frontend container reads the
+      # same variable for nginx's client_max_body_size. nginx refuses an
+      # oversized body before it reaches this service, so raising only one of
+      # the two limits has no effect.
+      ANNOTATEHQ_MAX_UPLOAD_GB: "${ANNOTATEHQ_MAX_UPLOAD_GB:-20}"
+      # Disk space, in whole GB, an upload must leave free once it and its
+      # streams are stored; an upload that does not fit is refused. The
+      # tracker reads the same variable: a training export stops when the
+      # disk goes under it.
+      ANNOTATEHQ_MIN_FREE_DISK_GB: "${ANNOTATEHQ_MIN_FREE_DISK_GB:-20}"
+      # The minimum time each quality's ffmpeg encode may run (a long video
+      # gets more, in proportion to its length). The API uses it when it
+      # processes an upload itself because the job queue is down (development
+      # only; on a server the upload waits until someone clicks Reprocess).
+      ANNOTATEHQ_TRANSCODE_TIMEOUT_SECONDS: "${ANNOTATEHQ_TRANSCODE_TIMEOUT_SECONDS:-3600}"
+    volumes:
+      - ../../backend/src:/app/src
+      - ../../backend/alembic:/app/alembic
+      # Bind-mounts host folders so uploads and HLS streams persist in the
+      # downloaded folder. The container's non-root account can write here
+      # because storage-init changes the folders' owner when needed (on
+      # Linux). A server uses named volumes instead (docker-compose.prod.yml).
+      - ../../backend/uploads:/app/uploads
+      - ../../backend/hls:/app/hls
+    # `default` is the network nginx uses to reach the API (its range is the
+    # trusted-proxy range above); `data` has the database and Redis; `queue`
+    # has the job queue; `ai` has the AI services.
+    networks: [default, data, queue, ai]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      # Waits until storage-init has made the video folders writable (the
+      # video worker in turn waits for this service).
+      storage-init:
+        condition: service_completed_successfully
+    # The image's entrypoint (backend/entrypoint.sh) runs the migrations
+    # first, then this.
+    command: ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    # Mark the API unhealthy when it cannot do its job, so `docker ps` and
+    # orchestrators see real readiness, not just "process alive". The readiness
+    # route checks the database and Redis; /api/health answers "ok" as long as
+    # the process runs, even with the database gone.
+    healthcheck:
+      # 127.0.0.1, not localhost: the services listen on IPv4 only, and
+      # resolvers inside containers may try ::1 first for localhost (busybox
+      # wget does), where the connection is refused.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # Migrations run before the API starts, and on an upgrade with a large
+      # database they can take minutes. Failures in this window do not count
+      # and the first success ends it, so a normal start is not slowed. A
+      # shorter window would mark the API unhealthy during a long migration,
+      # and the video worker, which waits for a healthy API, would not start.
+      start_period: 600s
+    logging: *default-logging
+
+  # Celery worker for video processing (ffmpeg transcode to HLS). Runs the
+  # backend image (which bundles ffmpeg) with the uploads/hls volumes, so it
+  # reads the same files the API writes. Its entrypoint is cleared so it does
+  # not run the migrations: the backend service runs them, and two migration
+  # runs at the same time would conflict.
+  celery:
+    image: ${COMPOSE_PROJECT_NAME:-docker}-backend
+    pull_policy: never
+    restart: unless-stopped
+    entrypoint: []
+    # Checks the worker's database role first (src/cli.py worker-check).
+    # Without the rights it needs, the worker would take jobs and fail every
+    # one. In production, a role that can do more than the worker's job (for
+    # example read the user accounts) is refused. If the check fails, the
+    # container restarts and its log gives the reason.
+    command: >
+      sh -c "python -m src.cli worker-check && exec celery -A src.workers.celery_app worker --include=src.workers.video_tasks --loglevel=info --concurrency=2"
+    # Only the job queue and the database are reachable: not the main Redis,
+    # the AI service or the API, and there is no route to the internet (`jobs`
+    # is internal). This matters because the worker opens uploaded files with
+    # ffmpeg.
+    networks: [jobs]
+    environment:
+      # Uses the worker's own database role when one is configured (see
+      # backend/src/db/worker_role.py). The worker opens uploaded files with
+      # ffmpeg, and the app's role owns every table, including the user
+      # accounts, so the worker should not use it.
+      ANNOTATEHQ_DATABASE_URL: ${ANNOTATEHQ_WORKER_DATABASE_URL:-${ANNOTATEHQ_DATABASE_URL:-postgresql+asyncpg://annotatehq:annotatehq_dev@postgres:5432/annotatehq}}
+      # The queue's `worker` account, not the API's (see `broker` above).
+      ANNOTATEHQ_BROKER_URL: ${ANNOTATEHQ_WORKER_BROKER_URL:-redis://worker:${BROKER_WORKER_PASSWORD:-annotatehq_dev_broker_worker}@broker:6379/0}
+      # The job queue is the only Redis the worker can reach.
+      ANNOTATEHQ_REDIS_URL: ${ANNOTATEHQ_WORKER_BROKER_URL:-redis://worker:${BROKER_WORKER_PASSWORD:-annotatehq_dev_broker_worker}@broker:6379/0}
+      ANNOTATEHQ_DEBUG: "${ANNOTATEHQ_DEBUG:-true}"
+      # The worker gets no signing secret: it never creates or checks sign-in
+      # tokens, and it opens uploaded files with ffmpeg. It generates a random
+      # key of its own instead (config.py).
+      ANNOTATEHQ_VIDEO_WORKER: "true"
+      # This is the process that normally runs ffmpeg, so this time limit
+      # applies here. It is a minimum: a long video gets more time, in
+      # proportion to its length.
+      ANNOTATEHQ_TRANSCODE_TIMEOUT_SECONDS: "${ANNOTATEHQ_TRANSCODE_TIMEOUT_SECONDS:-3600}"
+    volumes:
+      # Read-only: the worker opens uploaded files, and a file that exploited
+      # ffmpeg could otherwise rewrite the API's code (which reloads
+      # automatically in development) and this checkout.
+      - ../../backend/src:/app/src:ro
+      - ../../backend/uploads:/app/uploads
+      - ../../backend/hls:/app/hls
+    depends_on:
+      postgres:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      # The backend grants the worker's database role its rights when it
+      # starts; a job run before that would fail for lack of them.
+      backend:
+        condition: service_healthy
+    # Pings this container's worker through the broker, so "healthy" means the
+    # worker is taking jobs, not merely that the process exists. The interval
+    # is long because each probe is a real round trip through the broker.
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A src.workers.celery_app inspect ping -d celery@$$(hostname) --timeout 10 | grep -q pong"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+    logging: *default-logging
+
+  # Runs tracking jobs: follows every object of a sample through its video,
+  # one chunk at a time, without a browser open (src/workers/tracker.py).
+  # Uses the backend image. It reads the 720p streams, which the platform
+  # encodes itself (never an uploaded file directly), from a read-only mount.
+  # It also makes the exports for training, and writes their files in the
+  # uploads folder (training-exports), where the API serves them.
+  # `data` has the database, `ai` the AI services, and `queue` the job queue,
+  # where the API notes who is using AI from the editor (runs wait for them
+  # between chunks). Progress is saved after each chunk, so stopping or
+  # restarting this container loses at most the chunk in progress.
+  tracker:
+    image: ${COMPOSE_PROJECT_NAME:-docker}-backend
+    pull_policy: never
+    restart: unless-stopped
+    entrypoint: []
+    command: ["python", "-m", "src.workers.tracker"]
+    networks: [data, ai, queue]
+    environment:
+      ANNOTATEHQ_DATABASE_URL: ${ANNOTATEHQ_DATABASE_URL:-postgresql+asyncpg://annotatehq:annotatehq_dev@postgres:5432/annotatehq}
+      # The job queue, with the `worker` account. The tracker reads there who
+      # is using AI from the editor, and queues no jobs.
+      ANNOTATEHQ_REDIS_URL: ${ANNOTATEHQ_WORKER_BROKER_URL:-redis://worker:${BROKER_WORKER_PASSWORD:-annotatehq_dev_broker_worker}@broker:6379/0}
+      ANNOTATEHQ_BROKER_URL: ${ANNOTATEHQ_WORKER_BROKER_URL:-redis://worker:${BROKER_WORKER_PASSWORD:-annotatehq_dev_broker_worker}@broker:6379/0}
+      ANNOTATEHQ_DEBUG: "${ANNOTATEHQ_DEBUG:-true}"
+      # No signing secret, as for the video worker: the tracker creates no
+      # sign-in tokens.
+      ANNOTATEHQ_VIDEO_WORKER: "true"
+      ANNOTATEHQ_SAM2_SERVICE_URL: http://sam2:5000
+      ANNOTATEHQ_TOTALSEG_SERVICE_URL: http://totalseg:5000
+      # A training export stops when the disk goes under this free space (see
+      # the backend above).
+      ANNOTATEHQ_MIN_FREE_DISK_GB: "${ANNOTATEHQ_MIN_FREE_DISK_GB:-20}"
+    volumes:
+      - ../../backend/src:/app/src:ro
+      - ../../backend/hls:/app/hls:ro
+      - ../../backend/uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Its tables are created by the migrations the backend runs at startup.
+      backend:
+        condition: service_healthy
+    logging: *default-logging
+
+  # The app's only entry point from outside Docker: the UI and the same-origin
+  # /api proxy both go through this port.
+  frontend:
+    build: ../../frontend
+    restart: unless-stopped
+    environment:
+      # nginx's client_max_body_size, written at container start. Must match the
+      # backend's ANNOTATEHQ_MAX_UPLOAD_GB, which is why both read one variable.
+      ANNOTATEHQ_MAX_UPLOAD_GB: "${ANNOTATEHQ_MAX_UPLOAD_GB:-20}"
+    ports:
+      # Bound to this machine only, as in production (where
+      # ANNOTATEHQ_FRONTEND_BIND sets it). Published on every interface, it
+      # would let anyone on the same network (public wifi, an office LAN)
+      # reach a development copy with open registration.
+      - "${ANNOTATEHQ_FRONTEND_BIND:-127.0.0.1}:3000:80"
+    depends_on:
+      - backend
+    healthcheck:
+      # busybox wget is included in the nginx:alpine image. It uses 127.0.0.1
+      # because busybox resolves localhost to ::1 first and nginx listens on
+      # IPv4 only.
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+  # The SAM2 AI service. It asks for an NVIDIA GPU; docker-compose.cpu.yml
+  # runs it on the processor instead.
+  sam2:
+    build: ../sam2-service
+    # `always`, not `unless-stopped`: when Docker Desktop shuts down (host
+    # reboot or update), the GPU reservation can make this container fail to
+    # start when the daemon comes back up, and it would then stay down while
+    # the rest of the stack looks healthy. `always` keeps restarting it.
+    restart: always
+    ports:
+      # Loopback only: the service has no auth of its own; every user-facing call
+      # must go through the backend gateway, which authenticates and authorizes.
+      - "127.0.0.1:5001:5000"
+    # Reachable only from the API, not from the database or Redis. The network
+    # is not internal because the model is downloaded when the service first
+    # starts.
+    networks: [ai]
+    # List form, not the map form: the memory guards below must be absent,
+    # not empty, when they are not set.
+    environment:
+      # Where fine-tuned checkpoints and their metadata are written (a
+      # persistent volume).
+      - SAM2_FINETUNE_DIR=/app/finetuned
+      # The number of concurrent sessions is limited by free memory, not by a
+      # fixed count: these are the MB of free VRAM and RAM required before
+      # another session starts.
+      #
+      # Each is listed without a value deliberately. That passes the variable
+      # through when you set it in infrastructure/docker/.env, and otherwise
+      # leaves it unset, so the service sizes each minimum from the machine it
+      # runs on (15% of capacity, between 1 and 4 GB). That works on a laptop,
+      # a 16 GB CPU server and a GPU instance alike. A number here would always
+      # override that sizing, and "${VAR:-}" would set an empty string rather
+      # than leave the variable out.
+      #
+      # "0" switches a memory check off entirely.
+      - SAM2_MIN_FREE_VRAM_MB
+      - SAM2_MIN_FREE_RAM_MB
+      # The most frames one video session may load (1000 when unset).
+      - SAM2_MAX_VIDEO_FRAMES
+      # "true" offers MedSAM2 as a model to fine-tune SAM2 from. Its licence
+      # allows its weights to be used only for research and education, so it
+      # is off unless set here, in .env or in the shell. Leave it off in any
+      # installation used for other purposes.
+      - SAM2_RESEARCH_MODELS
+    volumes:
+      - sam2-models:/app/checkpoints
+      - sam2-finetuned:/app/finetuned
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # /health answers 503 until the model checkpoint (about 1 GB, fetched
+      # when the service starts) has been downloaded and checked against its
+      # published SHA-256. On a first start that can take many minutes, so the
+      # grace period is long; later starts only re-check the file (seconds).
+      start_period: 900s
+    logging: *default-logging
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # TotalSegmentator, for CT scans workspaces: finds organs, bones, vessels
+  # and muscles on a whole scan (infrastructure/totalseg-service). Only its
+  # "total" task is used, which is licensed for any use (Apache-2.0). It
+  # reads the scans' voxels from the streams folder, read-only, and sends
+  # nothing outside (its usage reporting is turned off). Its models are
+  # downloaded once, on first use, into the totalseg-models volume, which is
+  # why it is on the `ai` network (which can reach the internet). A run takes
+  # several GB of memory: nnU-Net passes slices between its processes through
+  # shared memory, which is why shm_size is set. TOTALSEG_DEVICE and
+  # TOTALSEG_THREADS are described in ../envs/.env.production.example.
+  totalseg:
+    build: ../totalseg-service
+    restart: unless-stopped
+    networks: [ai]
+    shm_size: 2gb
+    environment:
+      - TOTALSEG_DEVICE
+      - nnUNet_def_n_proc=${TOTALSEG_THREADS:-4}
+    volumes:
+      - ../../backend/hls:/app/hls:ro
+      - totalseg-models:/app/totalseg
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *default-logging
+
+# Five networks, so each container reaches only what it needs:
+#   default  nginx (frontend), the API and the HTTPS proxy. One small, fixed
+#            address range, so the addresses this stack's own proxies can
+#            have are known (see ANNOTATEHQ_TRUSTED_PROXIES above). Change
+#            ANNOTATEHQ_DOCKER_SUBNET if it overlaps a network already on the
+#            machine; an existing deployment picks up the change after one
+#            `docker compose down` (volumes are kept), because Docker does
+#            not change the addresses of an existing network.
+#   data     the API, the tracker, the database and Redis.
+#   ai       the API, the tracker and the AI services (which download their
+#            models once).
+#   queue    the API, the tracker and the job queue, with no way out to the
+#            internet.
+#   jobs     the video worker, the job queue and the database only, with no
+#            way out to the internet.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${ANNOTATEHQ_DOCKER_SUBNET:-172.28.0.0/24}
+  data:
+  ai:
+  queue:
+    internal: true
+  jobs:
+    internal: true
+
+volumes:
+  pgdata:
+  redisdata:
+  brokerdata:
+  sam2-models:
+  sam2-finetuned:
+  totalseg-models:

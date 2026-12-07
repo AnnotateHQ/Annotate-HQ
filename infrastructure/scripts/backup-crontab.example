@@ -1,0 +1,40 @@
+# Annotate HQ: backup schedule (copy into the deploy user's crontab: `crontab -e`)
+#
+# Adjust /opt/annotatehq to wherever the repository lives on the server, and the
+# backup directory to a disk that is NOT the one Postgres writes to (or better,
+# one that leaves the machine: see the S3 line).
+#
+# Once, before the first run: cron runs these lines as the deploy user, who
+# cannot write under /var/backups, so create the backup directory and give it
+# to that user:
+#   sudo mkdir -p /var/backups/annotatehq
+#   sudo chown "$USER": /var/backups/annotatehq
+# The log goes to the deploy user's home folder ($HOME, which cron sets), where
+# that user can always write. Read it after the first night.
+#
+# The database dump is small and quick, so it runs nightly. Media (original
+# videos and HLS streams) is large and mostly only grows, so weekly is a
+# reasonable minimum: a lost video can be uploaded again, but lost
+# annotations cannot be recovered.
+
+# Nightly database dump at 03:15, keep 14 days (see BACKUP_RETAIN_DAYS).
+15 3 * * * cd /opt/annotatehq && ./infrastructure/scripts/backup-db.sh /var/backups/annotatehq >> "$HOME/annotatehq-backup.log" 2>&1
+
+# Weekly media archive, Sundays at 03:45.
+45 3 * * 0 cd /opt/annotatehq && ./infrastructure/scripts/backup-media.sh /var/backups/annotatehq >> "$HOME/annotatehq-backup.log" 2>&1
+
+# Copy backups off the machine. A backup on the same disk as the database
+# protects against mistakes, not against losing the machine. Requires the AWS
+# CLI and an instance role (or credentials) allowed to write to the bucket.
+#30 4 * * * aws s3 sync /var/backups/annotatehq s3://YOUR-BUCKET/annotatehq-backups --storage-class STANDARD_IA >> "$HOME/annotatehq-backup.log" 2>&1
+
+# Restore drill: do this once after deploying, and then every three months. It
+# is the only way to know that the lines above produce usable backups and not
+# just files:
+#   { echo 'BEGIN;'; gunzip -c /var/backups/annotatehq/annotatehq_backup_<stamp>.sql.gz && echo 'COMMIT;'; } \
+#     | docker exec -i <scratch postgres container> psql -U annotatehq_app -d annotatehq \
+#         --set ON_ERROR_STOP=on -f -
+# This restores into a scratch database owned by an ordinary (non-superuser)
+# role, connected as that role, in a single transaction that commits only
+# after the whole file has been read. Then compare row counts with
+# production. Details: Documentation/08-deployment.md.

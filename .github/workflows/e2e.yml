@@ -1,0 +1,118 @@
+name: E2E
+
+# Full-stack browser tests: real Chromium -> nginx -> /api -> FastAPI -> Postgres,
+# against the same Docker stack users run. It is a separate workflow so that its
+# heavier build never delays the fast CI checks.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# Least privilege for the token every job receives. These jobs run code from
+# the branch under test (dependency install scripts, Docker builds); none of
+# them needs to write to the repository.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its run in progress; runs on master
+# are never cancelled.
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    name: E2E (Playwright vs Docker stack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The production overlay, as a server runs it: code from the image and
+      # no live-reload mounts. The AI services are left out (their images are
+      # too large for a runner's disk and time); these specs cover the app.
+      COMPOSE_FILE: infrastructure/docker/docker-compose.yml:infrastructure/docker/docker-compose.prod.yml
+      # Production mode, so the specs run against the startup checks in
+      # config.py, the __Host- refresh cookie, and Redis failing closed. The
+      # signing secret and the Redis passwords that production mode requires
+      # are generated for each run in the first step below.
+      ANNOTATEHQ_DEBUG: "false"
+      # The specs register their own accounts; production mode closes sign-up
+      # unless it is opened explicitly.
+      ANNOTATEHQ_ALLOW_REGISTRATION: "true"
+      # The whole suite comes from one address, which the per-IP rate limiter
+      # would treat as abuse.
+      ANNOTATEHQ_RATE_LIMIT_ENABLED: "false"
+      # A runner's disk has about 9 GB free, under the 20 GB an upload must
+      # leave free on a server, so every test upload would be refused.
+      ANNOTATEHQ_MIN_FREE_DISK_GB: "1"
+      # The prod overlay requires a password for the database superuser. This
+      # one is a throwaway value: the job's database is deleted when the job
+      # ends.
+      POSTGRES_PASSWORD: ci-only-postgres-password
+      # The app connects as its own non-superuser role, as on a production
+      # server. The database creates this role at first start
+      # (infrastructure/postgres/10-app-role.sh), and the migrations and every
+      # request then run with only the rights granted there.
+      ANNOTATEHQ_APP_DB_PASSWORD: ci-only-app-password
+      ANNOTATEHQ_DATABASE_URL: postgresql+asyncpg://annotatehq_app:ci-only-app-password@postgres:5432/annotatehq
+      # The video worker connects with its own role, which has fewer rights,
+      # as on a production server.
+      ANNOTATEHQ_WORKER_DB_PASSWORD: ci-only-worker-password
+      ANNOTATEHQ_WORKER_DATABASE_URL: postgresql+asyncpg://annotatehq_worker:ci-only-worker-password@postgres:5432/annotatehq
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Random values, so that no secret of this stack appears in the
+      # repository (config.py refuses the ones that do).
+      - name: Throwaway secrets for this run
+        run: |
+          for name in ANNOTATEHQ_JWT_SECRET_KEY REDIS_PASSWORD BROKER_PASSWORD BROKER_WORKER_PASSWORD; do
+            value="$(openssl rand -hex 32)"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Build & start stack (postgres · redis · backend · celery · frontend)
+        run: docker compose up -d --build backend celery frontend
+
+      - name: Wait for the app to answer
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:3000/api/health && exit 0
+            sleep 2
+          done
+          echo "stack did not come up"; docker compose logs --tail=200; exit 1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend tooling
+        working-directory: frontend
+        run: npm ci
+      - name: Install Playwright browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run E2E
+        working-directory: frontend
+        run: npm run test:e2e
+
+      # Limited to the last 20,000 lines per container, so a stuck stack
+      # cannot produce a log too large to open.
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs --tail=20000
+      # The HTML report, and the traces and screenshots of failed tests
+      # (test-results/), which the report links to.
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

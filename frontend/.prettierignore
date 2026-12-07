@@ -1,0 +1,8 @@
+dist
+node_modules
+coverage
+package-lock.json
+# Playwright output: not in git, but format:check must not depend on whether
+# a contributor has run the e2e suite locally.
+test-results
+playwright-report

@@ -1,0 +1,22 @@
+flask==3.0.3
+# gunicorn >=22 fixes CVE-2024-1135 (HTTP request smuggling via Transfer-Encoding).
+gunicorn==23.0.0
+
+# Pinned to an explicit CUDA build for reproducibility + portability. cu130
+# (CUDA 13.0) supports GPUs from Turing through Blackwell (sm_75–sm_120, e.g. the
+# RTX 50-series); an older build like cu121 would fail on Blackwell with "no
+# kernel image available for execution on the device". The wheels also run on CPU,
+# where CUDA goes unused; see docker-compose.cpu.yml for a GPU-less run.
+# To target a different driver/CUDA, switch the index-url + versions together.
+--extra-index-url https://download.pytorch.org/whl/cu130
+torch==2.11.0
+torchvision==0.26.0
+
+# Exact versions, the ones the image is built and tested with.
+numpy==2.2.6
+Pillow==12.3.0
+opencv-python-headless==5.0.0.93
+psutil==7.2.2
+hydra-core==1.3.7
+iopath==0.1.10
+tqdm==4.70.1

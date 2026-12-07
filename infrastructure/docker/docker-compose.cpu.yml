@@ -1,0 +1,17 @@
+# CPU-only override for the SAM2 AI service.
+#
+# The service already runs on the CPU when no GPU is present (model_loading.DEVICE
+# is "cpu" when torch sees no CUDA device), and the torch wheels run on the CPU
+# with CUDA simply unused. The only thing forcing a
+# GPU is the `deploy.reservations` block in docker-compose.yml, which makes Docker
+# refuse to start the container on a machine with no NVIDIA GPU (or no
+# nvidia-container-toolkit). This override removes it.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml up
+#
+# Note that SAM2 is much slower on CPU: propagation takes seconds per frame and
+# fine-tuning is slow. Suitable for testing or a machine without a GPU, not for
+# production workloads.
+services:
+  sam2:
+    deploy: !reset null

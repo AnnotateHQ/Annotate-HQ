@@ -1,0 +1,56 @@
+# TLS overlay: HTTPS for a single-machine deployment, such as one EC2 instance.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.tls.yml up -d --build
+#
+# Caddy sits in front of the frontend, obtains and renews a Let's Encrypt
+# certificate for ANNOTATEHQ_DOMAIN on its own, and redirects HTTP to HTTPS. The
+# frontend already proxies /api/ to the backend, so fronting it covers the
+# whole application; nothing else changes.
+#
+# Needs from you (in infrastructure/docker/.env):
+#   ANNOTATEHQ_DOMAIN=app.example.com     # a DNS record pointing at this machine
+# and ports 80 + 443 reachable from the internet (Let's Encrypt validates over
+# them). Set ANNOTATEHQ_CORS_ORIGINS to ["https://app.example.com"] to match.
+#
+# Behind an AWS Application Load Balancer instead? Skip this file: terminate
+# TLS on the ALB with an ACM certificate and forward to port 3000 on the
+# instance. Set ANNOTATEHQ_FRONTEND_BIND to the instance's private address
+# (port 3000 otherwise answers on the machine itself only, which the ALB
+# cannot reach), and add your VPC CIDR to ANNOTATEHQ_TRUSTED_PROXIES so the
+# rate limiter sees real client addresses. Use this file for a single
+# machine, and an ALB for anything larger.
+
+# The frontend's own plain-HTTP port stays bound to the machine itself, as the
+# production overlay publishes it (with ANNOTATEHQ_FRONTEND_BIND unset), so
+# the internet reaches the app only through Caddy.
+services:
+  caddy:
+    image: caddy:2.11-alpine
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    # The same log cap as every other service (docker-compose.yml), repeated
+    # because YAML anchors do not work across files. This container receives
+    # traffic from internet scanners all day, so its logs grow quickly.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    environment:
+      ANNOTATEHQ_DOMAIN: ${ANNOTATEHQ_DOMAIN:?Set ANNOTATEHQ_DOMAIN in .env (the DNS name this server answers to)}
+    # The one-line form of a Caddyfile: automatic HTTPS for the domain,
+    # reverse-proxied to the frontend's plain-HTTP port inside the network.
+    command: caddy reverse-proxy --from ${ANNOTATEHQ_DOMAIN} --to frontend:80
+    depends_on:
+      - frontend
+    volumes:
+      # Certificates and ACME account state. On a volume so a rebuild does not
+      # re-issue certificates (Let's Encrypt rate-limits issuance per domain).
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

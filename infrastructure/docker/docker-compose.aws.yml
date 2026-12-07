@@ -1,0 +1,43 @@
+# CloudWatch logs overlay: sends every container's output to durable storage.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.aws.yml up -d --build
+#
+# Without it, logs are stored with the containers and are lost when the
+# containers are removed. With it, every service writes to one CloudWatch log
+# group, one stream per container, which can still be searched after the
+# machine is gone.
+#
+# Needs from you:
+#   - AWS_REGION in infrastructure/docker/.env (e.g. AWS_REGION=eu-west-3)
+#   - The EC2 instance role must be allowed logs:CreateLogGroup,
+#     logs:CreateLogStream and logs:PutLogEvents. The awslogs driver runs in
+#     the Docker daemon, so it uses the INSTANCE's credentials, not a
+#     container's.
+#
+# Not on AWS? Skip this file: docker-compose.yml already caps the local log
+# files so a long-running machine cannot fill its disk.
+
+x-awslogs: &awslogs
+  logging:
+    driver: awslogs
+    options:
+      awslogs-region: ${AWS_REGION:?Set AWS_REGION in .env for CloudWatch log shipping}
+      awslogs-group: ${CLOUDWATCH_LOG_GROUP:-/annotatehq/app}
+      awslogs-create-group: "true"
+      # One stream per container, named after the container.
+      tag: "{{.Name}}"
+
+# Running the TLS overlay too? Caddy is defined there, not here, so it is not
+# in the list below (an entry for an undefined service would break stacks that
+# use this file without TLS). To ship Caddy's access logs to CloudWatch as
+# well, add one line under services:  caddy: *awslogs
+services:
+  backend: *awslogs
+  celery: *awslogs
+  tracker: *awslogs
+  frontend: *awslogs
+  sam2: *awslogs
+  totalseg: *awslogs
+  postgres: *awslogs
+  redis: *awslogs
+  broker: *awslogs

@@ -1,0 +1,278 @@
+name: CI
+
+# Runs the checks that Documentation/10-running-the-tests.md lists for a local
+# run: frontend lint, format, types, tests and build; backend lint, format,
+# types and tests against real Postgres and Redis; the AI services' tests
+# without a model; and the Docker stack taking a video from upload to playable.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# Least privilege for the token every job receives. These jobs run code from
+# the branch under test (dependency install scripts, Docker builds); none of
+# them needs to write to the repository.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its run in progress. Runs on master
+# are never cancelled, so every merged commit gets a result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    name: Frontend (lint · typecheck · test · build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Lint (ESLint)
+        run: npm run lint
+      - name: Format check (Prettier)
+        run: npm run format:check
+      - name: Type check (app, unit tests, e2e specs, config files)
+        run: npm run typecheck
+      - name: Build (tsc + vite)
+        run: npm run build
+      - name: Unit tests (Vitest)
+        run: npm test
+      - name: Dead code & unused exports (Knip)
+        run: npm run knip
+
+  backend:
+    name: Backend (lint · format · types · test)
+    runs-on: ubuntu-latest
+    # The tests take about 45 minutes on GitHub's machines; the limit leaves
+    # room for a slower one.
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # So `import src...` resolves from source, as in the Docker image.
+      PYTHONPATH: ${{ github.workspace }}/backend
+      # Development mode, because config.py refuses the default signing secret
+      # and the local database URL in production mode.
+      ANNOTATEHQ_DEBUG: "true"
+    services:
+      postgres:
+        image: postgres:16.14-alpine
+        env:
+          POSTGRES_USER: annotatehq
+          POSTGRES_PASSWORD: annotatehq_dev
+          POSTGRES_DB: annotatehq
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U annotatehq"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/constraints.txt
+            backend/constraints-dev.txt
+      # The tests that encode real videos need ffmpeg. When the CI variable is
+      # set, those tests fail instead of skipping if ffmpeg is missing (see
+      # backend/tests/helpers.py).
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install (with dev extras)
+        # Installs the versions the Docker image uses (constraints.txt) and
+        # pinned versions of the development tools (constraints-dev.txt).
+        run: pip install ".[dev]" -c constraints.txt -c constraints-dev.txt
+      - name: Lint (Ruff)
+        run: ruff check .
+      - name: Format check (Ruff)
+        run: ruff format --check .
+      # The Python helper scripts outside the backend, checked with the
+      # backend's Ruff settings.
+      - name: Lint and format check of the helper scripts (Ruff)
+        run: |
+          ruff check --config pyproject.toml ../infrastructure/scripts ../frontend/e2e/fixtures
+          ruff format --check --config pyproject.toml ../infrastructure/scripts ../frontend/e2e/fixtures
+      # Every shell script: the entrypoints, the database setup and the
+      # backup and restore scripts. The image is named by digest, like the
+      # actions by SHA.
+      - name: Shell scripts (ShellCheck)
+        working-directory: .
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt             koalaman/shellcheck@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb             -x $(git ls-files '*.sh')
+      - name: Type check (mypy)
+        run: mypy src
+      # `upgrade` checks that the migration chain applies to an empty database;
+      # `check` checks that the resulting schema matches the models.
+      - name: Migrations apply (alembic upgrade)
+        run: alembic upgrade head
+      - name: Schema matches the models (alembic check)
+        run: alembic check
+      - name: Tests (pytest + Postgres + Redis)
+        run: pytest -q -ra
+
+  sam2-logic:
+    name: SAM2 service (pure logic, no model)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The SAM2 service's own tests: which session gets a predictor, what
+    # counts as a cache hit, the fine-tuning and detector calculations, and
+    # model uploads. They need no checkpoint, no GPU and no sam2 package.
+    env:
+      # The service creates its model folders on import, and the default
+      # folders under /app cannot be created on a runner. Job-level env cannot
+      # use the runner context, so these are plain /tmp paths.
+      SAM2_FINETUNE_DIR: /tmp/sam2-ci-finetuned
+      SAM2_CHECKPOINT_DIR: /tmp/sam2-ci-checkpoints
+    defaults:
+      run:
+        working-directory: infrastructure/sam2-service
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The Python of the service's image (its CUDA base image's 3.10).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: |
+            infrastructure/sam2-service/requirements.txt
+            backend/constraints-dev.txt
+      # Installs PyTorch first, at the versions pinned in requirements.txt but
+      # from the CPU-only index: the CUDA build used in the image is several
+      # gigabytes, and these tests run no model. The second pip install then
+      # finds PyTorch already installed.
+      - name: Install (CPU PyTorch, then requirements.txt)
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu \
+            $(grep -oE '^(torch|torchvision)==[^ ]+' requirements.txt)
+          pip install -r requirements.txt pytest ruff -c ../../backend/constraints-dev.txt
+      - name: Lint (Ruff)
+        run: ruff check .
+      - name: Format check (Ruff)
+        run: ruff format --check .
+      - name: Tests
+        run: python -m pytest -q -ra
+
+  totalseg-logic:
+    name: TotalSegmentator service (outlines and routes, no model)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Tests how the service turns TotalSegmentator's masks into outlines
+    # (every separate piece is kept, and a voxel is inside an outline exactly
+    # when its centre is), its progress reporting and its routes. They need
+    # no model and no PyTorch.
+    defaults:
+      run:
+        working-directory: infrastructure/totalseg-service
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          pip install "numpy<2" opencv-python-headless==4.10.0.84 matplotlib flask==3.0.3 pytest ruff \
+            -c ../../backend/constraints-dev.txt
+      - name: Lint (Ruff)
+        run: ruff check .
+      - name: Format check (Ruff)
+        run: ruff format --check .
+      - name: Outlines, progress and the service routes
+        run: python -m pytest -q -ra
+
+  docker-smoke:
+    name: Docker stack smoke (upload → Celery → ready)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Builds the backend and frontend images and takes a video from upload
+    # through the video worker to ready, with named volumes (the server
+    # layout), so a broken Dockerfile, lock file, worker wiring or storage
+    # permission fails here. The AI services are left out: their images take
+    # about 15 GB and a long build, more than a runner's disk and time allow
+    # (they would build without a GPU, with docker-compose.cpu.yml).
+    env:
+      COMPOSE_FILE: infrastructure/docker/docker-compose.yml:infrastructure/docker/docker-compose.prod.yml
+      # The prod overlay requires a password for the database superuser. This
+      # one is a throwaway value: the job's database is deleted when the job
+      # ends.
+      POSTGRES_PASSWORD: ci-only-postgres-password
+      # The app connects as its own non-superuser role, as on a production
+      # server. The database creates this role at first start
+      # (infrastructure/postgres/10-app-role.sh), and the migrations and every
+      # request then run with only the rights granted there.
+      ANNOTATEHQ_APP_DB_PASSWORD: ci-only-app-password
+      ANNOTATEHQ_DATABASE_URL: postgresql+asyncpg://annotatehq_app:ci-only-app-password@postgres:5432/annotatehq
+      # The video worker connects with its own role, which has fewer rights,
+      # as on a production server.
+      ANNOTATEHQ_WORKER_DB_PASSWORD: ci-only-worker-password
+      ANNOTATEHQ_WORKER_DATABASE_URL: postgresql+asyncpg://annotatehq_worker:ci-only-worker-password@postgres:5432/annotatehq
+      # Development mode, so the stack starts with the compose file's default
+      # secrets. This job checks the upload path; the E2E workflow runs the
+      # stack in production mode.
+      ANNOTATEHQ_DEBUG: "true"
+      # A runner's disk has about 9 GB free, under the 20 GB an upload must
+      # leave free on a server, so every test upload would be refused.
+      ANNOTATEHQ_MIN_FREE_DISK_GB: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build & start stack (backend · celery · frontend)
+        run: docker compose up -d --build backend celery frontend
+      - name: Smoke test (register → upload → Celery → ready)
+        run: bash infrastructure/docker/smoke-test.sh
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs --tail=150
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  docker-smoke-local:
+    name: Local setup on Linux (README steps, upload → ready)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Runs the stack the way the README describes for a local computer: the
+    # base compose file only, with the videos stored in the checkout's
+    # backend/uploads and backend/hls folders. A fresh checkout has neither
+    # folder, so on Linux Docker creates them owned by root, and the
+    # storage-init service must give them to the app's user account.
+    env:
+      COMPOSE_FILE: infrastructure/docker/docker-compose.yml
+      # A runner's disk has about 9 GB free, under the 20 GB an upload must
+      # leave free on a server, so every test upload would be refused.
+      ANNOTATEHQ_MIN_FREE_DISK_GB: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build & start stack (backend · celery · frontend)
+        run: docker compose up -d --build backend celery frontend
+      - name: Smoke test (register → upload → Celery → ready)
+        run: bash infrastructure/docker/smoke-test.sh
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs --tail=150
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

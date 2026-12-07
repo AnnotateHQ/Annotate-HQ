@@ -1,0 +1,11 @@
+# TotalSegmentator 2.18.0 (Apache-2.0). PyTorch is not listed: the Dockerfile
+# installs and pins it first, from the index its TORCH_INDEX argument names
+# (the CPU build by default); nnU-Net 2.8.1 accepts PyTorch 2.1.2 or later
+# except 2.9.
+TotalSegmentator==2.18.0
+nnunetv2==2.8.1
+numpy<2
+nibabel>=5.2,<6
+opencv-python-headless==4.10.0.84
+flask==3.0.3
+gunicorn==23.0.0

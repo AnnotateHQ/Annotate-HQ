@@ -1,0 +1,129 @@
+S26-507: SETH             Academic Software License                 11/20/2026
+
+STANFORD ACADEMIC SOFTWARE LICENSE FOR
+Stanford Docket S26-507: “AnnotateHQ”
+
+Please address any communications to:  otl@stanford.edu
+
+By accessing the software from any source, including the Stanford Digital
+Repository or GitHub, you are agreeing to the license terms listed below.
+
+1.  THE BOARD OF TRUSTEES OF THE LELAND STANFORD JUNIOR UNIVERSITY
+    (“Stanford”) has an assignment to “AnnotateHQ” (“Software”), described in
+    Stanford Docket S26-507, which was developed in the laboratory of Dr. Lisa
+    Knowlton.
+
+2.  By accessing, downloading, accepting, receiving, or using Software,
+    including any accompanying information, materials or manuals you
+    (“RECIPIENT”) are agreeing to be bound by the terms of this License.  If
+    you do not agree to the terms of this License, do not download, copy or
+    use the Software.
+
+3.  STANFORD grants to RECIPIENT a royalty-free, nonexclusive,
+    nontransferable, and perpetual license to use, modify and distribute the
+    Software furnished hereunder, upon the terms and conditions set out below.
+    This License applies to each version of the Software that RECIPIENT
+    receives under it. STANFORD may not revoke or change this License for
+    those versions, except by terminating it for uncured breach as described
+    below. STANFORD may offer later versions of the Software under different
+    terms, and those terms will not affect RECIPIENT’s rights in versions
+    already received.
+
+4.  RECIPIENT acknowledges that the Software is a research tool still in the
+    development stage and that it is being supplied as is, without any
+    accompanying services, support or improvements from STANFORD.  STANFORD
+    makes no representations and extends no warranties of any kind, either
+    express or implied other than set out in this License. IN NO EVENT WILL
+    STANFORD BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+    CONSEQUENTIAL OR OTHER DAMAGES ARISING OUT OF OR RELATED TO THE SOFTWARE
+    OR THIS LICENSE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+5.  RECIPIENT agrees to use the Software solely for academic or personal,
+    non-commercial purposes and shall distribute or transfer the Software or
+    any of its modified versions only as permitted by this License.
+
+6.  Where STANFORD provides the Software without its source code, RECIPIENT
+    agrees not to reverse engineer, reverse assemble, reverse compile,
+    decompile, disassemble, or otherwise attempt to re-create the source code
+    for the Software.
+
+7.  RECIPIENT may make modifications to the Software (“Modifications”) and
+    integrate Software into RECIPIENT’s own software. RECIPIENT owns its
+    Modifications and its own software. Modifications may be used and
+    distributed only under this License and not for commercial purposes. Any
+    Modifications that RECIPIENT distributes are licensed to all other
+    recipients under this License, and to STANFORD under this License with the
+    additional right to use, modify, and distribute them, and to include them
+    in later versions of the Software, including versions that STANFORD
+    licenses or may license for commercial purposes.
+
+8.  If RECIPIENT publishes or publicly presents results obtained using
+    Modifications, RECIPIENT shall, within ninety (90) days of that
+    publication, make those Modifications available under this License, with
+    their source code, either by public download or by providing them to
+    STANFORD.
+
+9.  Data, annotations, labels, and models or model weights that RECIPIENT
+    creates, trains or fine-tunes using the Software (“Results”) are not
+    Modifications or derivatives of the Software. As between STANFORD and
+    RECIPIENT, RECIPIENT owns all Results. STANFORD claims no rights in
+    Results, and this License does not restrict RECIPIENT’s use of them.
+
+10. Feedback, suggestions, bug reports and feature requests that RECIPIENT
+    provides about the Software do not give RECIPIENT any ownership of, or
+    other rights in, the Software. STANFORD may use them to improve the
+    Software without any obligation to RECIPIENT.
+
+11. RECIPIENT may distribute Software and Modifications to others, including
+    by making them available for download, provided that: (a) the distribution
+    is free of charge and for academic or personal, non-commercial purposes;
+    (b) each copy is distributed under this License and includes a copy of it;
+    (c) notices identifying STANFORD and the creators of the Software are
+    retained; and (d) Modifications are identified as modified versions.
+    Anyone who receives Software or Modifications from RECIPIENT receives a
+    license to the Software directly from STANFORD and may use them only under
+    this License. Distribution or use for commercial purposes requires a
+    commercial license from STANFORD. “Commercial purposes” include selling,
+    leasing, licensing or otherwise providing the Software or Modifications
+    for a monetary consideration; using them to provide services for a
+    monetary consideration; incorporating them into any product or service
+    that is sold or licensed; and any use by or on behalf of a for-profit
+    entity. RECIPIENT warrants that RECIPIENT will not remove or export any
+    part of the Software from the United States except in full compliance with
+    all United States export regulations and other applicable laws.
+
+12. RECIPIENT will use the Software in compliance with all applicable laws,
+    policies and regulations including, but not limited to, any approvals,
+    informed consent and patient confidentiality principles.
+
+13. RECIPIENT will indemnify, hold harmless, and defend STANFORD against any
+    claim of any kind arising out of or related to the exercise of any rights
+    granted under this License or the breach of this License by RECIPIENT.
+
+14. Title and copyright to the Software and any associated documentation shall
+    at all times remain with STANFORD, and RECIPIENT agrees to preserve same.
+    Ownership of Modifications and Results is as stated above.
+
+15. This License grants rights only under STANFORD’s copyright in the
+    Software. No license under any patent is granted by implication, estoppel
+    or otherwise. The Software may include third-party components that are
+    subject to their own license terms, as identified in the Software’s
+    documentation, and those terms govern those components.
+
+16. If RECIPIENT plans to publish any peer reviewed papers, abstracts, or
+    similar publications, RECIPIENT agrees to acknowledge Software and its
+    creators in a manner consistent with academic (industry) practice.
+
+17. If RECIPIENT decides to terminate this License, or if STANFORD terminates
+    it because RECIPIENT has materially breached it and has not cured the
+    breach within thirty (30) days after written notice from STANFORD,
+    RECIPIENT shall destroy or return immediately all copies of the Software,
+    including the Software contained in any Modifications. Termination does
+    not affect RECIPIENT’s ownership or use of Results. Termination of this
+    License as to RECIPIENT does not terminate the license of anyone who
+    received the Software or Modifications from RECIPIENT, as long as they
+    continue to comply with this License.
+
+18. If RECIPIENT desires to license the Software and any patents associated
+    with Stanford Docket S26-507 for commercial use, please contact
+    otl@stanford.edu.

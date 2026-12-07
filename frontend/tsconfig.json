@@ -1,0 +1,11 @@
+{
+  // `npx tsc -b` (npm run typecheck) checks every project below. `npm run build` checks only
+  // tsconfig.app.json, because the Docker build context leaves out the tests and e2e specs.
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.app.json" },
+    { "path": "./tsconfig.test.json" },
+    { "path": "./tsconfig.e2e.json" },
+    { "path": "./tsconfig.node.json" }
+  ]
+}

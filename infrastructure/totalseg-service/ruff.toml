@@ -1,0 +1,18 @@
+target-version = "py311"
+line-length = 100
+src = ["."]
+
+[lint]
+select = [
+    "E", "F", "I", "W", "UP", "B", "RUF",
+    "ASYNC", "BLE", "S110", "S112", "PT",
+]
+ignore = [
+    "E501",  # long lines OK by project convention
+]
+
+[lint.per-file-ignores]
+# These rules are about production code: blocking calls on an event loop,
+# broad except clauses and silently ignored errors.
+"test_*.py" = ["ASYNC", "BLE", "S"]
+"conftest.py" = ["ASYNC", "BLE", "S"]

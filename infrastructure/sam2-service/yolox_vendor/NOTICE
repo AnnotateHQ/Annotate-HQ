@@ -1,0 +1,18 @@
+This folder holds part of YOLOX, by Megvii Inc., under the Apache License 2.0 (LICENSE here).
+
+Source: https://github.com/Megvii-BaseDetection/YOLOX, tag 0.3.0
+(archive refs/tags/0.3.0.tar.gz, SHA-256
+972ddb9cb13d508fac3738e814449327cec29bc55fbd8a125c67d9080edfc02d).
+
+Taken: yolox/models/darknet.py, network_blocks.py, yolo_pafpn.py, yolo_head.py, yolox.py,
+losses.py and yolox/utils/boxes.py, compat.py: the network, its loss and box helpers. Nothing
+else (training loop, datasets, evaluation) is used.
+
+Changed: yolo_head.py only. Its imports point inside this folder, and loguru is replaced by the
+standard logging module. Every other taken file is as published.
+
+Added: __init__.py, written for Annotate HQ, which only gathers the three classes the service
+imports.
+
+Copied rather than installed because the published package builds C++ extensions when it is
+installed, and this image has no use for them.
