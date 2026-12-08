@@ -1,12 +1,15 @@
 # Annotate HQ
 
+To get a message when there are new updates and hotfixes, click
+**Watch > Custom > Releases + Discussions** at the top of this page. As new features are being
+added, feel free to suggest features that you'd like to see next in Discussions. You can also
+report bugs that you encounter.
+
 ## Where to start
 
 - To try it on your own computer, follow steps 1 to 6 below.
 - To put it on a server for your team on AWS, follow
   [Documentation/09-aws-step-by-step.md](Documentation/09-aws-step-by-step.md).
-- As new features are being added, feel free to suggest features that you'd like to see next in
-  Discussions. You can also report bugs that you encounter.
 
 ## What you need
 
