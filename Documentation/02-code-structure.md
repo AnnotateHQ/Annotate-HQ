@@ -211,7 +211,7 @@ per request. Any write, commit or rollback clears the memo.
 | `organizations.py` | `/organizations/*` | organizations, members and roles, ownership transfer |
 | `workspaces.py`, `datasets.py` | `/workspaces/*`, `/datasets/*` | workspaces and datasets |
 | `samples.py` | `/samples/*` | samples, assignments, status, time, statistics reads |
-| `media.py` | `/media/*` | upload, reprocess, status reset, HLS playlists and segments, CT volume and series choice, thumbnails |
+| `media.py` | `/media/*` | upload, reprocess, status reset, HLS playlists and segments, sound, CT volume and series choice, thumbnails |
 | `annotations.py` | `/annotations/*` | reading annotations, and the save (`PUT /annotations/save/{sample_id}`) |
 | `labels.py` | `/labels/*` | the workspace's labels, their order and usage |
 | `reviews.py` | `/reviews/*` | review issues and their comments |

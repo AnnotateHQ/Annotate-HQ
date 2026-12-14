@@ -112,6 +112,41 @@ describe('VideoUploadPanel upload flow', () => {
     expect(vi.mocked(uploadVideo).mock.calls[0]?.[4]).toBeNull();
   });
 
+  it('keeps the sound by default', async () => {
+    readVideoSize.mockResolvedValue({ width: 1920, height: 1080 });
+    renderPending();
+    pick();
+    expect(await screen.findByRole('checkbox', { name: 'Keep the sound' })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+    await waitFor(() => expect(uploadVideo).toHaveBeenCalled());
+    expect(vi.mocked(uploadVideo).mock.calls[0]?.[6]).toBe(true);
+  });
+
+  it('leaves the sound out when Keep the sound is unticked', async () => {
+    readVideoSize.mockResolvedValue({ width: 1920, height: 1080 });
+    renderPending();
+    pick();
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Keep the sound' }));
+    expect(screen.getByRole('checkbox', { name: 'Keep the sound' })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+    await waitFor(() => expect(uploadVideo).toHaveBeenCalled());
+    expect(vi.mocked(uploadVideo).mock.calls[0]?.[6]).toBe(false);
+  });
+
+  it('keeps the sound of a video reduced to a lower frame rate', async () => {
+    readVideoSize.mockResolvedValue({ width: 1920, height: 1080 });
+    renderPending();
+    pick();
+    fireEvent.change(await screen.findByLabelText(/Frame rate/), { target: { value: '15' } });
+    const box = screen.getByRole('checkbox', { name: 'Keep the sound' });
+    expect(box).toBeEnabled();
+    expect(box).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+    await waitFor(() => expect(uploadVideo).toHaveBeenCalled());
+    expect(vi.mocked(uploadVideo).mock.calls[0]?.[4]).toBe(15);
+    expect(vi.mocked(uploadVideo).mock.calls[0]?.[6]).toBe(true);
+  });
+
   it('asks a 4K source whether to keep it, showing the detected resolution', async () => {
     readVideoSize.mockResolvedValue({ width: 3840, height: 2160 });
     renderPending();
@@ -1061,5 +1096,71 @@ describe('VideoUploadPanel failed processing', () => {
     const text = screen.getByText(reason);
     expect(text).toHaveClass('break-words');
     expect(text).not.toHaveClass('break-all');
+  });
+});
+
+/** A file picked with others on the workspace page waits for its turn to upload. */
+describe('VideoUploadPanel waiting file', () => {
+  beforeEach(() => useUploadStore.setState({ queued: { 'ds-1': { fileName: 'case 2.mp4' } } }));
+  afterEach(() => useUploadStore.setState({ queued: {} }));
+
+  it('says the file waits, offers no drop zone, and cancels without asking', () => {
+    render(
+      <VideoUploadPanel
+        datasetId="ds-1"
+        statusReadAt={0}
+        videoStatus="pending"
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByText('Waiting to upload')).toBeInTheDocument();
+    expect(screen.getByText('case 2.mp4')).toBeInTheDocument();
+    expect(screen.queryByText('Upload a video to this dataset')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Upload a video or a CT scan/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+    expect(useUploadStore.getState().queued).toEqual({});
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toContain(
+      'Upload of case 2.mp4 cancelled.',
+    );
+    expect(screen.getByText(/Upload a video or a CT scan/)).toBeInTheDocument();
+  });
+});
+
+describe('VideoUploadPanel for a video made of clips', () => {
+  it('says the clips are being joined while the server makes the video', () => {
+    render(
+      <VideoUploadPanel
+        datasetId="ds-1"
+        statusReadAt={Date.now()}
+        videoStatus="uploading"
+        madeFromClips
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByText(/Joining the clips…/)).toBeInTheDocument();
+    expect(
+      screen.getByText('Safe to leave this page: it continues in the background.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Waiting for the video worker/)).not.toBeInTheDocument();
+  });
+
+  // It has the clips' annotations from the start, on its frames: another file
+  // cannot take its place, so a failed join offers Reprocess only.
+  it('offers no upload box when the join failed', () => {
+    render(
+      <VideoUploadPanel
+        datasetId="ds-1"
+        statusReadAt={Date.now()}
+        videoStatus="error"
+        videoError="B case is not ready."
+        videoErrorRetryable
+        madeFromClips
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByText('B case is not ready.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reprocess' })).toBeInTheDocument();
+    expect(screen.queryByText(/Upload a video or a CT scan/)).not.toBeInTheDocument();
   });
 });

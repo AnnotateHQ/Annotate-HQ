@@ -129,6 +129,19 @@ function skipReasons(skips: ImportSkips): string[] {
 
 /** Notes on where the reader placed annotations whose image has no frame number.
  *  These annotations are loaded, but the user should check them. */
+/** Tags of a file made on sampled frames (such as 1 fps), loaded over the
+ *  frames each stands for. */
+function sampledTagsNote(skips: ImportSkips): string | null {
+  const t = skips.sampledTags;
+  if (!t || t.before === t.after) return null;
+  const f = frameNaming();
+  const tags = f.word === 'slice' ? 'slice marks' : 'tags';
+  return (
+    `The file's ${tags} are on sampled ${f.word}s: each is loaded over the ${f.word}s it ` +
+    `stands for (${fmt(t.before)} as ${fmt(t.after)}).`
+  );
+}
+
 function frameSourceNotes(skips: ImportSkips): string[] {
   const f = frameNaming();
   const notes: string[] = [];
@@ -486,11 +499,17 @@ export default function ImportExportMenu({ dataset, sample, canManage }: Props) 
     const total = Array.isArray(data.annotations) ? data.annotations.length : 0;
     const skips = emptySkips();
     const read = isCoco
-      ? cocoToAnnotations(data, known, skips, sameWorkspace)
+      ? cocoToAnnotations(data, known, skips, sameWorkspace, sampleFrames())
       : jsonToAnnotations(data, known, skips);
     const parsed = other?.kind === 'scaled' ? scaleAnnotations(read, other.from, size) : read;
     const caution =
-      [scaledNote, otherDataset, ...frameSourceNotes(skips), ...changedShapeNotes(skips)]
+      [
+        scaledNote,
+        otherDataset,
+        sampledTagsNote(skips),
+        ...frameSourceNotes(skips),
+        ...changedShapeNotes(skips),
+      ]
         .filter((n) => n !== null)
         .join(' ') || null;
     const named =
@@ -500,7 +519,9 @@ export default function ImportExportMenu({ dataset, sample, canManage }: Props) 
       skips.unknownCategories.length;
     // Annotations left out for no reason the reader names are reported as
     // unreadable, without guessing a cause.
-    const unreadable = total - parsed.length - named;
+    // Tags made on sampled frames were joined into fewer (or spread over more).
+    const joined = skips.sampledTags ? skips.sampledTags.before - skips.sampledTags.after : 0;
+    const unreadable = total - parsed.length - named - joined;
     const skipNotes = [
       ...skipReasons(skips),
       ...(unreadable > 0

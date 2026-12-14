@@ -6,7 +6,7 @@ import pytest_asyncio
 from sqlalchemy import func, select
 
 from src.models.dataset import Dataset
-from src.models.sample import SampleType
+from src.models.sample import Sample, SampleType
 from src.services import sample_clips
 from src.services.video_pipeline import _fit_samples_to_video
 
@@ -21,6 +21,86 @@ def test_a_stretch_is_kept_inside_the_frames_and_may_come_backwards():
         (10, 20),
         (90, 99),
     ]
+
+
+def test_the_clips_of_a_sample_of_clips_at_a_reduced_rate():
+    """Clips made from a 1 fps sample are a 1 fps sample: its clips are those
+    of any sample of clips (exports list them, annotations stay in them)."""
+    slow = Sample(
+        sample_type=SampleType.reduced_fps,
+        keyframes={"frames": [50, 150, 175], "stride": 25, "clips": [[50, 74], [150, 199]]},
+    )
+    assert sample_clips.clips_of(slow) == [(50, 74), (150, 199)]
+    plain = Sample(sample_type=SampleType.reduced_fps, keyframes={"frames": [0, 25], "stride": 25})
+    assert sample_clips.clips_of(plain) is None
+    assert sample_clips.clips_of(Sample(sample_type=SampleType.full_video)) is None
+    clips = Sample(sample_type=SampleType.clips, keyframes={"clips": [[10, 29]]})
+    assert sample_clips.clips_of(clips) == [(10, 29)]
+
+
+def test_the_videos_a_joined_video_has_its_clips_from():
+    made = {
+        "parts": [
+            {"dataset_id": "b", "dataset_name": "Case B", "at": 0, "frames": 5},
+            {"dataset_id": "a", "dataset_name": "Case A", "at": 5, "frames": 5},
+            {"dataset_id": "b", "dataset_name": "Case B", "at": 10, "frames": 5},
+        ]
+    }
+    assert sample_clips.joined_from(made) == [
+        {"id": "b", "name": "Case B"},
+        {"id": "a", "name": "Case A"},
+    ]
+    assert sample_clips.joined_from(None) == []
+    assert sample_clips.joined_from({"event": "Smoke"}) == []
+
+
+def test_what_an_export_says_of_a_joined_video():
+    made = {
+        "event": "Smoke",
+        "parts": [
+            {
+                "dataset_id": "b",
+                "dataset_name": "Case B",
+                "first": 30,
+                "last": 34,
+                "at": 0,
+                "frames": 5,
+            },
+            {
+                "dataset_id": "a",
+                "dataset_name": "Case A",
+                "first": 10,
+                "last": 19,
+                "at": 5,
+                "frames": 10,
+            },
+        ],
+    }
+    block = sample_clips.clips_from(made)
+    assert block is not None
+    assert block["event"] == "Smoke"
+    assert block["videos"] == [{"id": "b", "name": "Case B"}, {"id": "a", "name": "Case A"}]
+    assert block["parts"] == [
+        {
+            "frame_start": 0,
+            "frame_end": 4,
+            "video_id": "b",
+            "video_name": "Case B",
+            "video_frame_start": 30,
+            "video_frame_end": 34,
+        },
+        {
+            "frame_start": 5,
+            "frame_end": 14,
+            "video_id": "a",
+            "video_name": "Case A",
+            "video_frame_start": 10,
+            "video_frame_end": 19,
+        },
+    ]
+    assert "frame_start to frame_end" in str(block["note"])
+    for other in (None, {}, {"parts": []}, {"event": "Smoke"}):
+        assert sample_clips.clips_from(other) is None
 
 
 def test_which_clip_contains_a_frame():

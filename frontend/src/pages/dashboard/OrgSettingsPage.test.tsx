@@ -61,6 +61,16 @@ async function openGeneralEdit() {
  * Saving the General form sends only the field that changed, so a stale form
  * cannot undo a colleague's change to the other field.
  */
+it('has its tabs in the order Members, General, Roles', async () => {
+  renderPage();
+  await screen.findByRole('tab', { name: /General/ });
+  expect(screen.getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual([
+    'Members',
+    'General',
+    'Roles',
+  ]);
+});
+
 describe('editing the organization', () => {
   it('sends only the description when only it changed', async () => {
     await openGeneralEdit();

@@ -148,7 +148,7 @@ describe('an organization deleted while its pages are open', () => {
     );
   });
 
-  // An action on the stale page (such as New dataset's Create) may already have shown its own
+  // An action on the stale page (such as an upload) may already have shown its own
   // "Workspace not found" error. Only the deletion warning must remain.
   it('says it only once when an action on the stale page found it gone', async () => {
     fetchOrganization.mockResolvedValueOnce({ id: 'o1', slug: 'lab', name: 'Lab', members: [] });

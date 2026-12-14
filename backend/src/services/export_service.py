@@ -740,6 +740,7 @@ def build_sample_coco(
                 f"onto the native {'slices' if scan else 'video'}."
             ),
         }
+    joined = sample_clips.clips_from(dataset.made_from)
     coco = {
         "info": {
             "description": f"Annotate HQ annotations: {dataset.name} / {sample.name}",
@@ -750,6 +751,7 @@ def build_sample_coco(
             "media": "ct" if scan else "video",
             "date_created": datetime.now(UTC).isoformat(),
             "dataset": {"id": str(dataset.id), "name": dataset.name},
+            **({"clips_from": joined} if joined else {}),
             "sample": {
                 "id": str(sample.id),
                 "name": sample.name,
@@ -768,6 +770,12 @@ def build_sample_coco(
                 f"{'A slice mark' if scan else 'An event tag'} (annotation_type 'tag') is "
                 f"listed on the image of its own {w.frame}; one that covers several "
                 f"{w.frames} also has frame_start and frame_end, inclusive."
+                + (
+                    f" This sample has sampled {w.frames} (info.sample.frames): a tag on one "
+                    f"stands for the {w.video} up to the next sampled {w.frame}."
+                    if (sample.keyframes or {}).get("frames")
+                    else ""
+                )
             ),
             "text_annotations": (
                 f"Text written on a {w.frame} (annotation_type 'text') is listed the same "

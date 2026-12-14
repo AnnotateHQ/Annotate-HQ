@@ -1,7 +1,7 @@
 [build-system]
 # The version the Dockerfile installs, so a build does not take whatever
 # setuptools is newest that day.
-requires = ["setuptools==84.0.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]

@@ -95,6 +95,29 @@ describe('selectEvalClip', () => {
     expect(pick!.clip.datasetId).toBe('small');
   });
 
+  it('never sets aside a video with the same pictures as one trained on', () => {
+    const caseA = video('case-a', { g1: [1, 2, 3, 4, 5, 6, 7, 8] });
+    const caseB = video('case-b', { g1: [1, 2, 3, 4, 5, 6] });
+    // Joined from clips of Case A: the smallest, but its pictures are Case A's.
+    const joined = {
+      ...video('joined', { g1: [1, 2, 3, 4] }),
+      clipsFrom: [{ id: 'case-a', name: 'Case A' }],
+    };
+    expect(selectEvalClip([caseA, caseB, joined])!.clip.datasetId).toBe('case-b');
+    expect(selectEvalClip([caseA, joined])).toBeNull();
+    // Two videos joined from one not chosen hold the same pictures too.
+    const other = {
+      ...video('joined-2', { g1: [1, 2, 3] }),
+      clipsFrom: [{ id: 'case-c', name: 'Case C' }],
+    };
+    const again = {
+      ...video('joined-3', { g1: [1, 2, 3] }),
+      clipsFrom: [{ id: 'case-c', name: 'Case C' }],
+    };
+    expect(selectEvalClip([caseB, other, again])!.clip.datasetId).toBe('case-b');
+    expect(selectEvalClip([caseA, joined, other])!.clip.datasetId).toBe('joined-2');
+  });
+
   it('clips to the most-present object, in frame order', () => {
     // 'b' is the smaller video, so it is set aside. Within it, g2 appears on
     // more frames than g1, so g2 is the primary object the clip is built from.
@@ -299,6 +322,11 @@ describe('samples of one video', () => {
     expect(plan.videos).toHaveLength(1);
     expect(plan.totalExamples).toBe(2);
     expect(plan.videos[0]!.framesByNumber.get(7)!.size).toBe(2);
+    // A sample of clips starts with copies of the annotations of the sample it
+    // was made from: the same outline on the same frame is taken once.
+    const copied = planTraining([one('s1', 0), one('s2', 0), one('s3', 50)]);
+    expect(copied.totalExamples).toBe(2);
+    expect([...copied.videos[0]!.framesByNumber.get(7)!.keys()]).toEqual(['s1/g:1', 's3/g:1']);
   });
 });
 

@@ -65,6 +65,7 @@ import textwrap
 import uuid
 import zipfile
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -83,6 +84,7 @@ from src.models.workspace import Workspace
 from src.services import (
     disk_space,
     media_words,
+    sample_clips,
     stream_frames,
     training_marks,
     training_service,
@@ -155,17 +157,32 @@ def link_valid(
 # ── Pure parts ─────────────────────────────────────────────────────────────
 
 
-def split_videos(dataset_ids: list[str], val_share: float) -> set[str]:
+def split_videos(
+    dataset_ids: list[str], val_share: float, group_of: dict[str, str] | None = None
+) -> set[str]:
     """The videos kept for validation: ``val_share`` of them, rounded, at least
     one when there are two videos or more and the share is not 0, never all of
-    them. The choice depends only on the videos' ids, so the same export asked
+    them. Videos of one group (``group_of``: a video joined from clips and the
+    videos its clips come from, which hold the same pictures) go to the same
+    side. The choice depends only on the videos' ids, so the same export asked
     again gives the same split."""
     n = len(dataset_ids)
     if n < 2 or val_share <= 0:
         return set()
     count = min(n - 1, max(1, round(n * val_share)))
-    ranked = sorted(dataset_ids, key=lambda d: hashlib.sha256(d.encode()).hexdigest())
-    return set(ranked[:count])
+    groups: dict[str, list[str]] = {}
+    for d in dataset_ids:
+        groups.setdefault((group_of or {}).get(d, d), []).append(d)
+    ranked = sorted(groups, key=lambda g: hashlib.sha256(g.encode()).hexdigest())
+    out: set[str] = set()
+    for g in ranked:
+        if len(out) + len(groups[g]) <= count:
+            out.update(groups[g])
+    if not out:
+        # Every group is larger than the share: the first that leaves some
+        # video for training.
+        out = next((set(groups[g]) for g in ranked if len(groups[g]) < n), set())
+    return out
 
 
 def frame_groups(frames: list[int]) -> list[list[int]]:
@@ -780,7 +797,7 @@ Folders
 
 train and val: the pictures to train on, and the validation set, which comes from {videos}
 kept out of training, to test the model on {videos} it has not seen. All the {frames} of a
-{video} are in the same set.{no_val} {naming}
+{video} are in the same set.{together}{no_val} {naming}
 {sections}
 Using the files
 ---------------
@@ -830,6 +847,12 @@ def _marks_words(w: media_words.Words) -> dict[str, str]:
         "file": "slice_marks" if scan else "events",
         "folder": w.frames,
     }
+
+
+def _in_words(names: Iterable[str]) -> str:
+    """Names one after the other: "A", "A and B", "A, B and C"."""
+    items = list(names)
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
 def _n(count: int, word: str, words: str | None = None) -> str:
@@ -1061,6 +1084,20 @@ def _readme(export: TrainingExport, plan: Plan, counts: dict, sizes: set) -> str
         no_val = ""
     else:
         no_val = f"\nNo {w.video} was kept out for validation."
+    # A video joined from clips of others goes to the set of the videos its
+    # clips come from (split_videos).
+    joined = []
+    for d, ds in plan.datasets.items():
+        sources = sample_clips.joined_from(ds.made_from) if d in plan.frames else []
+        if sources:
+            names = _in_words(s["name"] or "a deleted video" for s in sources)
+            joined.append(f"{ds.name} (clips from {names})")
+    together = (
+        f" A {w.video} made of clips of other {w.video}s is in the same set as they are: "
+        f"{', '.join(sorted(joined))}."
+        if joined
+        else ""
+    )
     notes = ""
     if plan.notes:
         notes = "\nLeft out or worth knowing\n-------------------------\n" + "\n".join(
@@ -1082,6 +1119,7 @@ def _readme(export: TrainingExport, plan: Plan, counts: dict, sizes: set) -> str
         videos=f"{w.video}s",
         folders="\n".join(folders),
         naming=naming,
+        together=together,
         no_val=no_val,
         sections=sections,
         using="\n".join(using),
@@ -1247,7 +1285,13 @@ async def _write(export: TrainingExport, plan: Plan) -> int:
     final = export_path(export.id)
     partial = final + ".partial"
     root = f"training-data-{datetime.now(UTC):%Y%m%d}"
-    val_videos = split_videos(sorted(str(d) for d in plan.frames), export.val_share)
+    val_videos = split_videos(
+        sorted(str(d) for d in plan.frames),
+        export.val_share,
+        sample_clips.joined_groups(
+            {str(d): ds.made_from for d, ds in plan.datasets.items() if d in plan.frames}
+        ),
+    )
     coco: dict[str, dict] = {
         split: {"images": [], "annotations": [], "categories": []} for split in ("train", "val")
     }

@@ -234,6 +234,13 @@ describe('insights', () => {
     expect(sampleKindText({ ...s, kind: 'keyframes', kept_frames: 40 }, true)).toBe(
       'Sampled, 40 slices',
     );
+    // Clips of a 1 fps sample: its clips, then its rate; it covers its clips' frames.
+    const slowClips = { ...clips, kind: 'reduced_fps', kept_frames: 6, kept_fps: 1 };
+    expect(sampleKindText(slowClips, false)).toBe('2 clips, 150 frames · Sampled, 1 fps');
+    expect(sampleKindText({ ...clips, kind: 'keyframes', kept_frames: 3 }, true)).toBe(
+      '2 slice ranges, 150 slices · Sampled, 3 slices',
+    );
+    expect(sampleFrames(slowClips)).toBe(150);
     expect(sampleKindText({ ...s, kind: 'frame_range', start: 100, end: 900 }, false)).toBe(
       'Frames 100 to 900',
     );

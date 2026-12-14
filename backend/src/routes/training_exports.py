@@ -182,6 +182,8 @@ class MarkedSampleResponse(BaseModel):
     # evenly spaced frames: [first, last (inclusive), step].
     runs: list[tuple[int, int, int]]
     note: str | None
+    # For a video joined from clips, the videos its clips come from: id, name.
+    clips_from: list[dict[str, str]] = []
 
 
 @router.get("/marks", response_model=list[MarkedSampleResponse])
@@ -212,6 +214,7 @@ async def list_marked_samples(
             texts=len(sm.texts),
             runs=[(r.start, r[-1], r.step) for r in sm.runs if r],
             note=sm.note,
+            clips_from=sm.clips_from,
         )
         for sm in found
     ]

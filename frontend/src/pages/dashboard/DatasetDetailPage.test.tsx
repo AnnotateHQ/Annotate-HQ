@@ -13,6 +13,7 @@ const { api } = vi.hoisted(() => ({
   api: {
     fetchDataset: vi.fn(),
     deleteDataset: vi.fn(),
+    renameDataset: vi.fn(),
     fetchOrganization: vi.fn(),
     fetchOrganizations: vi.fn(),
     fetchWorkspace: vi.fn(),
@@ -32,6 +33,7 @@ const { api } = vi.hoisted(() => ({
 vi.mock('@/api/datasets', () => ({
   fetchDataset: api.fetchDataset,
   deleteDataset: api.deleteDataset,
+  renameDataset: api.renameDataset,
 }));
 vi.mock('@/api/organizations', () => ({
   fetchOrganization: api.fetchOrganization,
@@ -158,6 +160,46 @@ describe('DatasetDetailPage', () => {
     expect(await screen.findByText('Cholecystectomy 12')).toBeInTheDocument();
     expect(await screen.findByText('Full Pass')).toBeInTheDocument();
     expect(screen.getByText('Frames 0-100')).toBeInTheDocument();
+  });
+
+  // A manager or above renames any dataset, whoever created it.
+  it('renames the dataset', async () => {
+    api.renameDataset.mockResolvedValue({ ...DATASET, name: 'Case 12' });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename dataset' }));
+    const box = screen.getByLabelText('Dataset name');
+    expect(box).toHaveValue('Cholecystectomy 12');
+    // A blank name is not sent.
+    fireEvent.change(box, { target: { value: '   ' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(box, { target: { value: 'Case 12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.renameDataset).toHaveBeenCalledWith('d1', 'Case 12'));
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toContain('Dataset renamed');
+  });
+
+  it('leaves the name as it was on Escape', async () => {
+    api.renameDataset.mockReset();
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename dataset' }));
+    fireEvent.change(screen.getByLabelText('Dataset name'), { target: { value: 'Other' } });
+    fireEvent.keyDown(screen.getByLabelText('Dataset name'), { key: 'Escape' });
+    expect(screen.queryByLabelText('Dataset name')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Cholecystectomy 12' })).toBeInTheDocument();
+    expect(api.renameDataset).not.toHaveBeenCalled();
+  });
+
+  it('offers no rename to an annotator', async () => {
+    api.fetchOrganization.mockResolvedValue({
+      id: 'o1',
+      slug: 'org-a',
+      name: 'Org Alpha',
+      my_role: 'annotator',
+      members: [],
+    });
+    renderPage();
+    expect(await screen.findByText('Cholecystectomy 12')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Rename dataset' })).not.toBeInTheDocument();
   });
 
   it("links the sample counts to the workspace's statistics in Insights", async () => {

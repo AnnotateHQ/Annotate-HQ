@@ -519,7 +519,7 @@ function SampleName({
 /** The part of the track the sample covers: all of it, or only its clips for a sample of
  *  clips, with a thin line through the gaps between them. */
 function TrackBackground({ s }: { s: InsightSample }) {
-  if (s.kind !== 'clips' || !s.clips) {
+  if (!s.clips) {
     return <div className="absolute inset-0 rounded-sm bg-slate-100" aria-hidden />;
   }
   const frames = s.end - s.start + 1;

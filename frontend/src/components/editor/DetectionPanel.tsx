@@ -421,9 +421,7 @@ export default function DetectionPanel({
             </button>
           </div>
         ) : list.length === 0 ? (
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            No detector yet. A manager can train one in Fine-tune.
-          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">No detector yet.</p>
         ) : (
           <div className="space-y-2">
             {byLabel ? (

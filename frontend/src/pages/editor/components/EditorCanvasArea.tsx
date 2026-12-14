@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { noSoundText } from '@/lib/soundNote';
 import { Wand2 } from 'lucide-react';
 import type { Dataset, Sample } from '@/types';
 import type { Label } from '@/api/labels';
@@ -313,6 +314,8 @@ export default function EditorCanvasArea({
                 hlsUrl={hlsMasterUrl(dataset.id)}
                 coordSize={coordSize}
                 streamExpected={hasStream || videoRun}
+                soundDatasetId={hasStream && dataset.has_sound ? dataset.id : null}
+                noSound={hasStream ? noSoundText(dataset) : null}
               />
             )}
           </VideoLayer>

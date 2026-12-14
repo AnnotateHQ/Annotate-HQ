@@ -88,6 +88,119 @@ describe('cocoToAnnotations: event tags', () => {
   });
 });
 
+describe('cocoToAnnotations: tags of a file made on sampled frames', () => {
+  const events = [{ id: 'e1', name: 'Bloody', color: '#f00', label_type: 'event' }] as Label[];
+  /** A file of a sample at 1 fps of a 30 fps video (frames 0, 30, ... 270), with a
+   *  one-frame tag on each of `tagged`, by `people`. */
+  const file = (tagged: number[], people = ['Ann'], sample: Record<string, unknown> = {}) => ({
+    info: {
+      sample: {
+        type: 'reduced_fps',
+        first_frame: 0,
+        last_frame: 299,
+        frames: [0, 30, 60, 90, 120, 150, 180, 210, 240, 270],
+        stride: 30,
+        ...sample,
+      },
+    },
+    images: tagged.map((f) => ({ id: f + 1, frame_number: f })),
+    categories: [{ id: 1, name: 'Bloody', supercategory: 'event' }],
+    annotations: people.flatMap((who) =>
+      tagged.map((f) => ({
+        image_id: f + 1,
+        category_id: 1,
+        annotation_type: 'tag',
+        created_by: who,
+        group_id: 1,
+        instance_id: 1,
+      })),
+    ),
+  });
+  const whole = { first: 0, last: 299, wholeVideo: true };
+  const spans = (
+    out: { frameNumber: number; frameStart?: number | null; frameEnd?: number | null }[],
+  ) => out.map((a) => [a.frameNumber, a.frameStart ?? a.frameNumber, a.frameEnd ?? a.frameNumber]);
+
+  it('loads them into a sample of every frame over the frames they stand for', () => {
+    const skips = emptySkips();
+    // Tagged from second 1 to second 3, and on second 8: two events.
+    const out = cocoToAnnotations(file([30, 60, 90, 240]), events, skips, false, whole);
+    expect(spans(out)).toEqual([
+      [30, 30, 119],
+      [240, 240, 269],
+    ]);
+    expect(out.every((a) => a.type === 'tag')).toBe(true);
+    expect(skips.sampledTags).toEqual({ before: 4, after: 2 });
+  });
+
+  it('keeps each person’s events apart, and the last one ends with the sample', () => {
+    const out = cocoToAnnotations(
+      file([240, 270], ['Ann', 'Ben']),
+      events,
+      emptySkips(),
+      false,
+      whole,
+    );
+    expect(spans(out)).toEqual([
+      [240, 240, 299],
+      [240, 240, 299],
+    ]);
+    // Two layers: each keeps its own object.
+    expect(new Set(out.map((a) => a.groupId)).size).toBe(2);
+  });
+
+  it('leaves them as they are in a sample of the same frames', () => {
+    const skips = emptySkips();
+    const kept = new Set([0, 30, 60, 90, 120, 150, 180, 210, 240, 270]);
+    const out = cocoToAnnotations(file([30, 60]), events, skips, false, { ...whole, kept });
+    expect(spans(out)).toEqual([
+      [30, 30, 30],
+      [60, 60, 60],
+    ]);
+    expect(skips.sampledTags).toBeNull();
+  });
+
+  it('puts one tag on each frame of a sample of other sampled frames', () => {
+    // A sample at 2 fps: frames 0, 15, 30 ...
+    const kept = new Set(Array.from({ length: 20 }, (_, i) => i * 15));
+    const out = cocoToAnnotations(file([30, 60]), events, emptySkips(), false, { ...whole, kept });
+    expect(spans(out).map(([f]) => f)).toEqual([30, 45, 60, 75]);
+    expect(out.every((a) => a.frameStart == null)).toBe(true);
+  });
+
+  it('cuts the stretches at the clips of the file’s sample, and at the sample’s own frames', () => {
+    // The file's sample is clips 30 to 74 and 240 to 299; the sample here is frames 50 to 250.
+    const out = cocoToAnnotations(
+      file([30, 60, 240], ['Ann'], {
+        clips: [
+          [30, 74],
+          [240, 299],
+        ],
+        frames: [30, 60, 240, 270],
+      }),
+      events,
+      emptySkips(),
+      false,
+      { first: 50, last: 250, wholeVideo: false },
+    );
+    expect(spans(out)).toEqual([
+      [50, 50, 74],
+      [240, 240, 250],
+    ]);
+  });
+
+  it('leaves the tags of a file of every frame alone', () => {
+    const data = file([30, 60]);
+    delete (data.info.sample as Record<string, unknown>).frames;
+    const skips = emptySkips();
+    expect(spans(cocoToAnnotations(data, events, skips, false, whole))).toEqual([
+      [30, 30, 30],
+      [60, 60, 60],
+    ]);
+    expect(skips.sampledTags).toBeNull();
+  });
+});
+
 describe('cocoToAnnotations: text', () => {
   const file = (over: Record<string, unknown>) => ({
     images: [{ id: 1, frame_number: 7 }],

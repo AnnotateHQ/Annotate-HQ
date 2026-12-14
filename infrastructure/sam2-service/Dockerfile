@@ -1,13 +1,15 @@
-FROM nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04
+# CUDA 13.0, the version of the PyTorch build in requirements.txt (cu130).
+# Ubuntu 24.04 for its Python 3.12: Pillow 13 needs Python 3.11 or later.
+FROM nvidia/cuda:13.0.2-runtime-ubuntu24.04
 
 WORKDIR /app
 
-# One interpreter everywhere: the base image's python3 (3.10), with `python`
-# and `pip` linked to it, so pip, gunicorn, torch and an interactive `python`
-# all use the same installation.
+# One interpreter everywhere: the base image's python3 (3.12), in a virtual
+# environment first on PATH, so pip, gunicorn, torch and an interactive
+# `python` all use the same installation. Ubuntu 24.04 refuses pip installs
+# into the system Python itself.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
-    python3-pip \
     python3-venv \
     git \
     wget \
@@ -15,8 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-0 \
     build-essential \
     && rm -rf /var/lib/apt/lists/* \
-    && ln -sf /usr/bin/python3 /usr/bin/python \
-    && ln -sf /usr/bin/pip3 /usr/bin/pip
+    && python3 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -50,7 +52,11 @@ RUN mkdir -p /app/checkpoints /app/finetuned
 # The service account owns only the folders it writes to, not its own code, so
 # a fault in the code that reads uploaded files cannot change the code. Its
 # home, where libraries keep their caches, is a folder of its own.
-RUN groupadd -r annotatehq && useradd -r -m -g annotatehq -d /home/annotatehq annotatehq \
+#
+# Its ids are 999, as in earlier images, so that it can still write to the
+# checkpoint and fine-tuned-model volumes those images created.
+RUN groupadd -r -g 999 annotatehq \
+    && useradd -r -m -u 999 -g annotatehq -d /home/annotatehq annotatehq \
     && chown -R annotatehq:annotatehq /app/checkpoints /app/finetuned
 USER annotatehq
 

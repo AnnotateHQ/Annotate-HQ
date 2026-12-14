@@ -333,6 +333,39 @@ def test_data_yaml_and_the_readme_agree_on_validation():
     assert "val: images/train" in svc._data_yaml(plan, counts["val_images"] > 0)
 
 
+def test_the_readme_says_a_joined_video_is_in_the_set_of_its_sources():
+    from types import SimpleNamespace
+
+    def video(name, made_from=None):
+        return SimpleNamespace(name=name, made_from=made_from)
+
+    a, b, j, k = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    parts = [
+        {"dataset_id": str(a), "dataset_name": "Case A"},
+        {"dataset_id": str(b), "dataset_name": ""},
+    ]
+    datasets = {
+        a: video("Case A"),
+        b: video("Case B"),
+        j: video("Smoke joined", {"parts": parts}),
+        # Not in the export: not named.
+        k: video("Other joined", {"parts": parts[:1]}),
+    }
+    frames: dict = {a: {}, b: {}, j: {}}
+    plan = svc.Plan([SimpleNamespace(name="Tool")], frames, datasets, [])
+    export = SimpleNamespace(source="mine", random_frames=None, frame_step=1, text_shapes="boxes")
+    counts = {"videos": 3, "train_images": 3, "val_images": 1, "objects": 4, "shape_words": 0}
+    words = " ".join(svc._readme(export, plan, counts, {(1280, 720)}).split())
+    assert (
+        "All the frames of a video are in the same set. A video made of clips of other videos "
+        "is in the same set as they are: Smoke joined (clips from Case A and a deleted video)."
+        in words
+    )
+    assert "Other joined" not in words
+    plan = svc.Plan([SimpleNamespace(name="Tool")], {a: {}}, {a: datasets[a]}, [])
+    assert "made of clips" not in svc._readme(export, plan, counts, {(1280, 720)})
+
+
 def test_data_yaml_keeps_every_label_name():
     """An emoji was written as two escaped halves, which a YAML reader takes
     for two broken characters. Names stay as they are, and what YAML reads as

@@ -48,9 +48,15 @@ export default function AccountPage() {
         current_password: emailChanged ? emailPassword : undefined,
       }),
     onSuccess: (updated) => {
+      // A new email ends every session, as a new password does, so the next
+      // page asks to sign in again: said here, as for the password.
+      const newEmail = !sameEmail(updated.email, user?.email ?? '');
       setUser(updated);
       setEmailPassword('');
-      toast('success', 'Profile updated');
+      toast(
+        'success',
+        newEmail ? 'Email changed. Sign in again with the new one.' : 'Profile updated',
+      );
     },
     onError: (err) => toast('error', extractErrorMessage(err), { cause: err }),
   });

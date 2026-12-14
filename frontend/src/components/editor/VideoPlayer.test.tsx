@@ -845,8 +845,8 @@ describe('VideoPlayer with no picture reported', () => {
   });
 });
 
-// A sample at a reduced frame rate plays its frames one after another at the
-// video's own frame rate.
+// A sample at a reduced frame rate plays in real time: each kept frame stays on
+// screen for as long as it stands for in the video, up to the next kept frame.
 describe('VideoPlayer on a sample at a reduced frame rate', () => {
   const proto = HTMLVideoElement.prototype as unknown as Record<string, unknown>;
   beforeEach(() => {
@@ -863,107 +863,118 @@ describe('VideoPlayer on a sample at a reduced frame rate', () => {
     delete proto.requestVideoFrameCallback;
   });
   const frame = () => usePlaybackStore.getState().currentFrame;
+  const wait = (ms: number) =>
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
 
-  it('plays them at the video frame rate, 30 a second at normal speed', () => {
+  it('shows each kept frame for its time: one a second at 1 fps of a 30 fps video', () => {
     renderPlayer();
     act(() => usePlaybackStore.setState({ isPlaying: true }));
-    act(() => {
-      vi.advanceTimersByTime(40);
-    });
+    wait(950);
+    expect(frame()).toBe(0);
+    wait(100);
     expect(frame()).toBe(30);
-    act(() => {
-      vi.advanceTimersByTime(36);
-    });
+    wait(1000);
     expect(frame()).toBe(60);
-    act(() => {
-      vi.advanceTimersByTime(36);
-    });
+    wait(1000);
     expect(frame()).toBe(90);
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
+    // The last kept frame stands for the video up to its end (frame 119, 4 s).
+    wait(850);
+    expect(usePlaybackStore.getState().isPlaying).toBe(true);
+    wait(150);
     expect(usePlaybackStore.getState().isPlaying).toBe(false);
+    expect(frame()).toBe(90);
   });
 
-  it('goes slower with the speed, and waits for each picture', () => {
-    const shown: ((n: number, m: { mediaTime: number }) => void)[] = [];
-    proto.requestVideoFrameCallback = (cb: (n: number, m: { mediaTime: number }) => void) =>
-      shown.push(cb);
+  it('goes slower or faster with the speed', () => {
     usePlaybackStore.setState({ playbackSpeed: 0.5 } as never);
     renderPlayer();
     act(() => usePlaybackStore.setState({ isPlaying: true }));
-    act(() => {
-      vi.advanceTimersByTime(40);
-    });
+    wait(1950);
     expect(frame()).toBe(0);
-    act(() => {
-      vi.advanceTimersByTime(30);
-    });
+    wait(100);
     expect(frame()).toBe(30);
-    // Its picture is not on screen yet, so the next step waits.
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
+    act(() => usePlaybackStore.setState({ playbackSpeed: 2 } as never));
+    // At 2x, the next second of video takes half a second.
+    wait(450);
     expect(frame()).toBe(30);
-    act(() => shown.splice(0).forEach((cb) => cb(0, { mediaTime: 30.5 / 30 })));
-    act(() => {
-      vi.advanceTimersByTime(10);
-    });
+    wait(100);
     expect(frame()).toBe(60);
+  });
+
+  it('goes on from where it was paused, not from the start of the frame', () => {
+    renderPlayer();
+    act(() => usePlaybackStore.setState({ isPlaying: true }));
+    wait(1500);
+    expect(frame()).toBe(30);
+    act(() => usePlaybackStore.setState({ isPlaying: false }));
+    wait(5000);
+    act(() => usePlaybackStore.setState({ isPlaying: true }));
+    // 1.5 s was reached: frame 60 is due half a second later.
+    wait(450);
+    expect(frame()).toBe(30);
+    wait(100);
+    expect(frame()).toBe(60);
+  });
+
+  it('starts from the frame itself on another sample, though the frame is the same', () => {
+    renderPlayer();
+    act(() => usePlaybackStore.setState({ isPlaying: true }));
+    wait(1500);
+    act(() => usePlaybackStore.setState({ isPlaying: false }));
+    // Another sample, also on frame 30.
+    act(() => usePlaybackStore.setState({ keyframes: [0, 30, 60, 90] }));
+    act(() => usePlaybackStore.setState({ isPlaying: true }));
+    wait(950);
+    expect(frame()).toBe(30);
+    wait(100);
+    expect(frame()).toBe(60);
+  });
+
+  it('goes on from a frame chosen while it plays', () => {
+    renderPlayer();
+    act(() => usePlaybackStore.setState({ isPlaying: true }));
+    wait(200);
+    act(() => usePlaybackStore.setState({ currentFrame: 60 }));
+    wait(950);
+    expect(frame()).toBe(60);
+    wait(100);
+    expect(frame()).toBe(90);
+  });
+
+  it('waits up to 2 seconds for a picture, then shows the frame due', () => {
+    const shown: ((n: number, m: { mediaTime: number }) => void)[] = [];
+    proto.requestVideoFrameCallback = (cb: (n: number, m: { mediaTime: number }) => void) =>
+      shown.push(cb);
+    usePlaybackStore.setState({ keyframes: [0, 15, 30, 45, 60, 75, 90, 105] } as never);
+    renderPlayer();
+    act(() => usePlaybackStore.setState({ isPlaying: true }));
+    wait(520);
+    expect(frame()).toBe(15);
+    // Its picture is not on screen: frame 30, due at 1 s, waits for it.
+    wait(600);
+    expect(frame()).toBe(15);
+    act(() => shown.splice(0).forEach((cb) => cb(0, { mediaTime: 15.5 / 30 })));
+    wait(20);
+    expect(frame()).toBe(30);
+    // A picture that never comes is waited for 2 seconds; then the frame due
+    // at that time is shown, the time having gone on meanwhile.
+    wait(2000);
+    expect(frame()).toBe(90);
   });
 });
 
-// A video whose frame rate was reduced at upload (1 fps of a 30 fps source)
-// plays as the source would: 30 of its frames a second, as a reduced-rate
-// sample does, not one a second.
+// A video whose frame rate was reduced at upload (10 fps of a 30 fps source)
+// plays as a video, in real time.
 describe('VideoPlayer on a video reduced at upload', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
-    usePlaybackStore.setState({
-      totalFrames: 5,
-      fps: 1,
-      stepRate: 30,
-      keyframes: null,
-      keptOnly: false,
-      currentFrame: 0,
-      rangeStart: 0,
-      rangeEnd: null,
-      clips: null,
-      playbackSpeed: 1,
-    } as never);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    usePlaybackStore.setState({ fps: 30, stepRate: null } as never);
-  });
-  const frame = () => usePlaybackStore.getState().currentFrame;
-
-  it('shows every frame, 30 a second, and stops on the last one', () => {
+  it('plays the video, not frame after frame', () => {
+    usePlaybackStore.setState({ fps: 10, totalFrames: 50, keptOnly: false } as never);
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     renderPlayer();
+    play.mockClear();
     act(() => usePlaybackStore.setState({ isPlaying: true }));
-    act(() => {
-      vi.advanceTimersByTime(40);
-    });
-    expect(frame()).toBe(1);
-    act(() => {
-      vi.advanceTimersByTime(36);
-    });
-    expect(frame()).toBe(2);
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(frame()).toBe(4);
-    expect(usePlaybackStore.getState().isPlaying).toBe(false);
-  });
-
-  it('stays inside a frame range', () => {
-    usePlaybackStore.setState({ rangeEnd: 2 } as never);
-    renderPlayer();
-    act(() => usePlaybackStore.setState({ isPlaying: true }));
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
-    expect(frame()).toBe(2);
-    expect(usePlaybackStore.getState().isPlaying).toBe(false);
+    expect(play).toHaveBeenCalledTimes(1);
+    usePlaybackStore.setState({ fps: 30 } as never);
   });
 });

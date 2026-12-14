@@ -459,7 +459,7 @@ browser downloads the volume once and draws every view from it.
 - It runs one scan at a time. A second request is told the service is busy.
 - It keeps a finished result for an hour.
 - Its image installs PyTorch for the CPU. To build it for a GPU server, use
-  `--build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu121`. The compose files give a GPU
+  `--build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu130`. The compose files give a GPU
   only to the SAM2 service. A GPU for TotalSegmentator has to be set up separately.
 - Its models are downloaded once, on first use, into the `totalseg-models` volume.
 

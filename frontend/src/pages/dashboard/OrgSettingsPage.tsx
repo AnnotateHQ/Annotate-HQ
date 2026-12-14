@@ -91,8 +91,8 @@ export default function OrgSettingsPage() {
         onChange={setTab}
         tabs={[
           { key: 'members', label: 'Members', icon: Users },
-          { key: 'roles', label: 'Roles', icon: ShieldCheck },
           { key: 'general', label: 'General', icon: Building2 },
+          { key: 'roles', label: 'Roles', icon: ShieldCheck },
         ]}
       />
 

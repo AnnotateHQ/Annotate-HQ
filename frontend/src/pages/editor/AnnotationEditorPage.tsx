@@ -456,7 +456,12 @@ export default function AnnotationEditorPage() {
         />
 
         {creatingClips && (
-          <CreateClipsDialog sample={sample} onClose={() => setCreatingClips(false)} />
+          <CreateClipsDialog
+            sample={sample}
+            onClose={() => setCreatingClips(false)}
+            save={saving.save}
+            workspaceId={canManage && access.seesAllLayers ? dataset.workspace_id : null}
+          />
         )}
 
         <ConfirmDialog

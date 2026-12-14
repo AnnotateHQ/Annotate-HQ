@@ -39,6 +39,8 @@ WORKER_UPDATE_COLUMNS = (
     "fps",
     "frame_count",
     "stream_quality",
+    # Whether the streams have a sound file beside them.
+    "has_sound",
     # A CT scan's run (video_pipeline._process_scan): its shape, spacing and
     # window, or the series to choose from.
     "scan_meta",

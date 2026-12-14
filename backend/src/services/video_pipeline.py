@@ -30,6 +30,7 @@ from src.services import sample_clips
 from src.services import scan_service as scan_svc
 from src.services.annotation_space import ANNOTATION_RUNG
 from src.services.media_service import (
+    MAX_SOUND_STEPS,
     SOURCE_INPUT_GUARD,
     VIDEO_TRACK,
     ProcessingError,
@@ -37,6 +38,7 @@ from src.services.media_service import (
     TranscodeAborted,
     UnreadableVideo,
     analyze_source_integrity,
+    extract_sound,
     extract_video_metadata,
     run_command,
     rung_is_complete,
@@ -49,6 +51,39 @@ from src.services.media_service import (
 from src.services.stored_upload import remove_quietly
 
 logger = logging.getLogger(__name__)
+
+
+#: Why a video that has sound keeps none (make_sound), shown on the dataset.
+SOUND_UNEVEN = "No sound: the timing of this video's frames changes too often for its sound to follow the pictures."
+SOUND_UNCHECKED = "No sound: the timing of this video's frames could not be read."
+SOUND_UNREADABLE = "No sound: the sound of this video could not be read."
+
+
+async def make_sound(
+    upload_path: str, out_dir: str, meta: dict[str, Any], keep: bool
+) -> tuple[bool, str | None]:
+    """Write the video's sound into ``out_dir``, beside its streams, when it is
+    to be kept (chosen at upload, at the file's frame rate or a lower one).
+    Returns whether there is sound, and why not when the file has some that
+    was to be kept.
+
+    The stream shows picture k at k / rate, so where the file's pictures were
+    left out or wander, the sound is moved to follow them (sound_steps)."""
+    if not keep or not meta.get("sound"):
+        return False, None
+    steps = meta.get("sound_steps")
+    if steps is None:
+        return False, SOUND_UNCHECKED
+    if len(steps) > MAX_SOUND_STEPS:
+        return False, SOUND_UNEVEN
+    written = await extract_sound(
+        upload_path,
+        out_dir,
+        first_picture=meta.get("first_picture") or 0.0,
+        duration=meta["duration_seconds"] or 0.0,
+        steps=steps,
+    )
+    return (True, None) if written else (False, SOUND_UNREADABLE)
 
 
 async def generate_thumbnail(dataset_id: str, source_path: str, duration: float) -> bool:
@@ -331,6 +366,7 @@ async def process_video(
             # Read once: the row is only ever written below through the fence.
             stream_quality = ds.stream_quality
             target_fps = ds.target_fps
+            keep_sound = ds.keep_sound
             # Whether this dataset had a working stream when the run began.
             # Only then can a failed reprocess fall back to the streams on
             # disk. The status cannot tell, since the route has already set it
@@ -353,7 +389,10 @@ async def process_video(
             # come at (extract_video_metadata).
             logger.info("Extracting metadata for %s from %s", dataset_id, upload_path)
             meta = await extract_video_metadata(upload_path)
-            logger.info("Metadata extracted: %s", meta)
+            logger.info(
+                "Metadata extracted: %s",
+                {k: v for k, v in meta.items() if k != "sound_steps"},
+            )
             # `fps` and `frame_count` describe the stream, because that is the
             # frame space annotations are keyed to. They match the source unless
             # the dataset asked for a lower rate (never higher: re-timing
@@ -371,6 +410,10 @@ async def process_video(
             # stored for it; otherwise the source's own as a fraction
             # (30000/1001, which the stored 29.97 rounds).
             stream_rate = f"{transcode_fps:g}" if transcode_fps else meta.get("rate")
+            # A stream re-timed to a lower rate keeps its sound too: the editor
+            # plays it in real time, each frame as long as it stands for.
+            sound_wanted = keep_sound
+            has_sound = False
             stream_meta = {
                 "duration_seconds": meta["duration_seconds"],
                 "width": meta["width"],
@@ -464,7 +507,10 @@ async def process_video(
                     # source whose pictures come exactly at its rate, so they
                     # can be reused.
                     match_unrecorded=bool(meta.get("gapless") and not transcode_fps),
+                    keep_sound=sound_wanted,
+                    notes=warnings,
                 )
+                has_sound = bool(stream_meta.get("has_sound"))
             else:
                 hls_path = await transcode_to_hls(
                     upload_path,
@@ -504,6 +550,14 @@ async def process_video(
                     stream_rate,
                     stream_meta,
                 )
+                # Into the live folder, so only while this run owns it, as the
+                # thumbnail below.
+                if await still_ours():
+                    has_sound, note = await make_sound(
+                        upload_path, os.path.join(settings.hls_dir, dataset_id), meta, sound_wanted
+                    )
+                    if note:
+                        warnings.append(note)
 
             # Pre-generate the preview thumbnail so the dataset card shows a frame
             # immediately (instead of lazily on first view). Best effort, and
@@ -541,6 +595,7 @@ async def process_video(
                 # the source is too small for it.
                 stream_quality=streamed_quality(stream_quality, meta["width"], meta["height"]),
                 video_warning="  ".join(warnings) if warnings else None,
+                has_sound=has_sound,
                 hls_path=hls_path,
                 video_status=VideoStatus.ready,
                 # Progress is meaningful only while `processing`: cleared on both
@@ -862,6 +917,8 @@ async def _rebuild_beside(
     source_rate: str | None = None,
     stream_rate: str | None = None,
     match_unrecorded: bool = False,
+    keep_sound: bool = False,
+    notes: list[str] | None = None,
 ) -> str:
     """Rebuild a dataset's streams beside the ones being played, reusing the
     finished rungs, and swap them in only once they verify. A failed reuse is
@@ -873,7 +930,11 @@ async def _rebuild_beside(
 
     The side directory is this run's own (its name includes the run), so a
     superseded run still building cannot write into, or remove, a newer run's.
-    It swaps in only while it still owns the dataset."""
+    It swaps in only while it still owns the dataset.
+
+    The sound is written beside the new streams too (make_sound, when
+    ``keep_sound``), and whether there is any is written with ``describe``;
+    why a sound to be kept was not is added to ``notes``."""
     live = os.path.join(settings.hls_dir, dataset_id)
     side = f"{live}.rebuild-{run.hex[:12]}"
     common: dict[str, Any] = {
@@ -912,7 +973,11 @@ async def _rebuild_beside(
         # ones being played.
         if errors:
             raise ProcessingError(" ".join(errors))
+        has_sound, note = await make_sound(upload_path, side, meta, keep_sound)
+        if note and notes is not None:
+            notes.append(note)
         if describe is not None:
+            describe["has_sound"] = has_sound
             await asyncio.to_thread(_count_stream_frames, side, stream_rate, describe)
         # Swapped with the row locked: a reset cannot look at the disk
         # between the two renames, and a run that lost the dataset swaps nothing.

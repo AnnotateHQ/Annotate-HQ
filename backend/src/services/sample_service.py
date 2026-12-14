@@ -356,12 +356,58 @@ async def create_sample(
     sampling_fps: float | None = None,
     clips: Sequence[Sequence[int]] | None = None,
     event: str | None = None,
+    copy_from: Sequence[uuid.UUID] = (),
 ) -> Sample:
+    """A new sample of a dataset. A sample of clips starts with a copy of the
+    annotations inside its clips on the sample ``copy_from`` of the same
+    video (annotation_copy), at its rate (clip_rules), with nobody assigned.
+    A video made of clips of other videos takes only whole-video samples and
+    samples of clips."""
+    if clips is None and (
+        sample_type != SampleType.full_video
+        or sampling_mode is not None
+        or start_frame
+        or end_frame is not None
+    ):
+        made_from = (
+            await db.execute(select(Dataset.made_from).where(Dataset.id == dataset_id))
+        ).scalar_one_or_none()
+        if made_from:
+            raise ValueError(
+                "A video made of clips takes only full-video samples and samples of clips."
+            )
+    from src.services import clip_rules
+
     keyframes = None
+    joined: list[tuple[int, int]] = []
+    sources: list[Sample] = []
     if clips is not None:
         joined = await _clips_in_video(db, dataset_id, clips)
         start_frame, end_frame = joined[0][0], joined[-1][1]
         keyframes = {"clips": [list(c) for c in joined], **({"event": event} if event else {})}
+        if copy_from:
+            sources = list(
+                (await db.execute(select(Sample).where(Sample.id.in_(list(copy_from)))))
+                .scalars()
+                .all()
+            )
+            dataset = await db.get(Dataset, dataset_id)
+            words = media_words.words(dataset)
+            video = dataset.name if dataset else ""
+            if clip_rules.check_choice(sources, words, video) != clip_rules.EVERY_FRAME:
+                # At the rate of the samples the clips come from: their frames
+                # inside the clips.
+                source = sources[0]
+                frames = clip_rules.frames_in(sources, joined)
+                if not frames:
+                    raise ValueError(
+                        f"None of the {words.frames} of {source.name} are in these {words.clips}."
+                    )
+                sample_type = source.sample_type
+                keyframes = {
+                    **clip_rules.sampled_meta(source, frames, joined),
+                    **({"event": event} if event else {}),
+                }
     await _assert_inside_video(db, dataset_id, start_frame, end_frame)
     if sampling_mode is not None:
         dataset = await db.get(Dataset, dataset_id)
@@ -424,6 +470,13 @@ async def create_sample(
     # counts and the response properties do not trigger a lazy load.
     sample._annotation_counts = {}
     sample._issue_count = 0
+    if copy_from and joined:
+        from src.services import annotation_copy
+
+        if await annotation_copy.copy_annotations(
+            db, sample, annotation_copy.same_frames(copy_from, joined)
+        ):
+            await attach_annotation_counts(db, [sample])
     return sample
 
 
@@ -474,7 +527,12 @@ async def update_sample(db: AsyncSession, sample: Sample, **fields) -> Sample:
         end = fields.get("end_frame", sample.end_frame)
         start = fields.get("start_frame", sample.start_frame) or 0
         moved = (start, end) != (sample.start_frame or 0, sample.end_frame)
-        w = media_words.words(await db.get(Dataset, sample.dataset_id))
+        dataset = await db.get(Dataset, sample.dataset_id)
+        w = media_words.words(dataset)
+        if moved and dataset is not None and dataset.made_from:
+            raise SampleUpdateRefused(
+                "A video made of clips takes only full-video samples and samples of clips.", 409
+            )
         if moved and sample.sample_type == SampleType.clips:
             raise SampleUpdateRefused(
                 f"This sample is made of {w.clips}, so its {w.frames} are fixed. Create another "

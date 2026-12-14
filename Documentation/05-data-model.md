@@ -52,7 +52,7 @@ up this chain to the organization (see [04](04-auth-and-authorization.md)).
 | `organizations` | `name`, `slug` (unique), `description`, `logo_url` | top of the tree |
 | `organization_members` | `organization_id`, `user_id`, `role` (`MemberRole`) | links users and organizations, many to many, with a role; unique on `(organization_id, user_id)` |
 | `workspaces` | `organization_id`, `name`, `slug`, `description`, `color`, `kind`, `default_base_model`, `overlap_rule`, `last_category_id` | groups datasets and a set of labels; `slug` is unique within its organization |
-| `datasets` | `workspace_id`, `name`, `description`, `media_kind`, `video_filename`, `duration_seconds`, `fps`, `frame_count`, `width`, `height`, `source_fps`, `target_fps`, `stream_quality`, `video_status`, `processing_progress`, `processing_run`, `hls_path`, `video_error`, `video_error_retryable`, `video_warning`, `scan_meta` | one source video or CT scan per dataset |
+| `datasets` | `workspace_id`, `name`, `description`, `media_kind`, `video_filename`, `duration_seconds`, `fps`, `frame_count`, `width`, `height`, `source_fps`, `target_fps`, `stream_quality`, `keep_sound`, `has_sound`, `video_status`, `processing_progress`, `processing_run`, `hls_path`, `video_error`, `video_error_retryable`, `video_warning`, `scan_meta` | one source video or CT scan per dataset |
 | `labels` | `workspace_id`, `name`, `color`, `label_type`, `description`, `sort_order`, `free_text`, `category_id` | the label set of a workspace |
 | `samples` | `dataset_id`, `name`, `sample_type`, `start_frame`, `end_frame`, `keyframes` (JSONB), `status`, `assigned_to_id`, `reviewer_id`, `time_spent_seconds`, `last_frame`, `overlap_rule`, `final_built_at`, `final_holder_id`, `final_source` | the unit of annotation work |
 | `sample_assignments` | `sample_id`, `user_id`, `role`, `created_at`, `completed_at` | one row per person per role on a sample; unique on `(sample_id, user_id, role)` |
@@ -88,6 +88,8 @@ Notes on `datasets`:
 - `fps` is the rate the stream runs at. `source_fps` is the rate of the original file.
   `target_fps` is the rate asked for at upload. Null means "keep the source rate".
 - `stream_quality` is the tallest stream asked for: `720p`, `1080p` or `2160p`.
+- `keep_sound` is whether the uploader asked to keep the sound. `has_sound` is whether the
+  streams have a sound file next to them (see [06](06-core-information-flows.md#sound)).
 - `processing_progress` goes from 0 to 1 while `video_status` is `processing`, and is null
   otherwise.
 - `processing_run` is the id of the processing job that owns the dataset. The job writes to

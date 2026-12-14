@@ -36,7 +36,7 @@ from sqlalchemy import delete, update
 
 from src.config import settings
 from src.models.training_export import TrainingExport
-from src.services import stream_frames, training_service
+from src.services import sample_clips, stream_frames, training_service
 from src.services import training_export_service as svc
 from src.services.stream_frames import Segment, StreamInfo, parse_playlist
 from src.workers.exporter import ExportWorker
@@ -60,6 +60,34 @@ def test_videos_not_frames_are_split_and_the_split_does_not_change():
     assert len(svc.split_videos(ids[:2], 0.3)) == 1
     assert svc.split_videos(ids[:1], 0.3) == set()
     assert svc.split_videos(ids, 0.0) == set()
+
+
+def test_a_video_joined_from_clips_goes_to_the_side_of_the_videos_they_come_from():
+    """A joined video holds the same pictures as the videos its clips come
+    from: it is never in validation while they are in training, nor the other
+    way round. So is a second video joined from one of them."""
+    ids = [f"video-{i}" for i in range(10)]
+
+    def part(d: str) -> dict:
+        return {"dataset_id": d, "dataset_name": d, "at": 0, "frames": 1}
+
+    made = {d: None for d in ids}
+    made["video-8"] = {"parts": [part("video-0"), part("video-1")]}
+    made["video-9"] = {"parts": [part("video-1")]}
+    groups = sample_clips.joined_groups(made)
+    together = {"video-0", "video-1", "video-8", "video-9"}
+    assert {groups[d] for d in together} == {"video-0"}
+    assert all(groups[d] == d for d in set(ids) - together)
+    for share in (0.1, 0.2, 0.3, 0.5):
+        val = svc.split_videos(ids, share, groups)
+        assert together <= val or not together & val
+        assert 0 < len(val) < len(ids)
+    # The group alone is larger than the share: the rest gives the validation.
+    assert svc.split_videos(["a", "b", "c"], 0.3, {"a": "a", "b": "a", "c": "c"}) == {"c"}
+    # Without groups the split is the one it always was.
+    assert svc.split_videos(ids, 0.2, sample_clips.joined_groups(dict.fromkeys(ids))) == (
+        svc.split_videos(ids, 0.2)
+    )
 
 
 def test_frames_are_read_in_groups_close_together():

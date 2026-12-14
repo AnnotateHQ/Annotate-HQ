@@ -15,6 +15,7 @@ from src.dependencies import (
     get_current_user,
 )
 from src.models.dataset import Dataset
+from src.models.sample import Sample
 from src.models.user import User
 from src.models.workspace import Workspace
 from src.schemas.common import MAX_INT32
@@ -94,6 +95,10 @@ async def create_sample(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await authorize_dataset(db, dataset_id, current_user, require_manage=True)
+    if body.copy_from is not None:
+        source = await db.get(Sample, body.copy_from)
+        if source is None or source.dataset_id != dataset_id:
+            raise HTTPException(status_code=400, detail="That sample is not in this dataset.")
     try:
         sample = await sample_svc.create_sample(
             db,
@@ -107,6 +112,7 @@ async def create_sample(
             body.sampling_fps,
             body.clips,
             body.event,
+            copy_from=(body.copy_from,) if body.copy_from else (),
         )
     except sample_svc.SampleUpdateRefused:
         # Answered with its status and code by the refusal handler (main.py);

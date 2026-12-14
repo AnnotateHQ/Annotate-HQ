@@ -7,6 +7,7 @@ import { frameNaming, isScanNow } from './frameNaming';
 import { toPayload } from './saveChanges';
 import { formatNumber } from './formatNumber';
 import { newId } from './newId';
+import { sampledTagStretches } from '@/stores/editor/annotationStore';
 
 /**
  * Reads annotation files back in: COCO as this platform writes it, plus the
@@ -213,6 +214,10 @@ export interface ImportSkips {
   /** Not left out, but reported: masks stored as RLE, which were loaded as
    *  their bounding boxes. */
   boxesForMasks: number;
+  /** Not left out, but reported: tags of a file made on sampled frames (such
+   *  as 1 fps), loaded over the frames each stands for. How many the file
+   *  had, and how many they became. */
+  sampledTags: { before: number; after: number } | null;
 }
 
 export function emptySkips(): ImportSkips {
@@ -225,6 +230,7 @@ export function emptySkips(): ImportSkips {
     noFrame: 0,
     firstPartOnly: 0,
     boxesForMasks: 0,
+    sampledTags: null,
   };
 }
 
@@ -356,11 +362,115 @@ function toEditorGeometry(
  *  the label's number first, so a label renamed since the export still gets
  *  its annotations. Exported for tests, because this is where a round trip
  *  can lose data. */
+/** The sampled frames of the sample a file was made from (info.sample: a
+ *  reduced frame rate, or a share of the frames), in the editor's numbers,
+ *  with that sample's last frame and its clips. Null for every frame. */
+function sampledFramesOf(
+  data: RawRecord,
+  grid: FromFileGrid | null,
+): { frames: number[]; last: number; clips: Clip[] | null } | null {
+  const sample = recordIn(recordIn(data.info).sample);
+  if (!Array.isArray(sample.frames)) return null;
+  const at = (v: unknown) => (grid ? toEditorFrame(grid, v) : asIndex(v));
+  const known = (f: number | null): f is number => f !== null;
+  const frames = sample.frames
+    .map(at)
+    .filter(known)
+    .sort((a, b) => a - b);
+  if (frames.length === 0) return null;
+  const clips = Array.isArray(sample.clips)
+    ? sample.clips
+        .map((c): Clip | null => {
+          const ends = Array.isArray(c) ? c.map(at).filter(known) : [];
+          return ends.length === 2 ? [Math.min(...ends), Math.max(...ends)] : null;
+        })
+        .filter((c): c is Clip => c !== null)
+    : null;
+  const ends = [at(sample.first_frame), at(sample.last_frame)].filter(known);
+  return { frames, last: Math.max(frames[frames.length - 1]!, ...ends), clips };
+}
+
+/**
+ * The tags of a file made on sampled frames, as the sample they are loaded
+ * into has them.
+ *
+ * On sampled frames (a sample at 1 fps keeps one frame in 30), an event is
+ * tagged on each frame it is seen on, and a sampled frame stands for the
+ * video up to the next one. Loaded as they are into a sample of every frame,
+ * an event of five minutes would be 300 tags of one frame, a second apart.
+ * So each layer's tags of a label are joined into the stretches they stand
+ * for (sampledTagStretches), cut at the file sample's clips. A sample of
+ * every frame gets one tag over each stretch, cut at its own frames and
+ * clips; a sample of other sampled frames, one tag on each of its frames in
+ * the stretch. A stretch with no frame of the sample is kept whole, to be
+ * reported as outside it.
+ */
+function overTheirStretches(
+  anns: EditorAnnotation[],
+  layers: string[],
+  from: { frames: number[]; last: number; clips: Clip[] | null },
+  here: FrameWindow,
+): { anns: EditorAnnotation[]; layers: string[]; before: number; after: number } {
+  const out: EditorAnnotation[] = [];
+  const outLayers: string[] = [];
+  const groups = new Map<string, { layer: string; tags: EditorAnnotation[] }>();
+  anns.forEach((a, i) => {
+    const layer = layers[i]!;
+    if (a.type !== 'tag') {
+      out.push(a);
+      outLayers.push(layer);
+      return;
+    }
+    const key = `${layer}\u0001${a.labelId}`;
+    const group = groups.get(key) ?? { layer, tags: [] };
+    group.tags.push(a);
+    groups.set(key, group);
+  });
+  const kept = here.kept ? [...here.kept].sort((a, b) => a - b) : null;
+  let before = 0;
+  const start = out.length;
+  for (const { layer, tags } of groups.values()) {
+    before += tags.length;
+    const sorted = [...tags].sort((x, y) => x.frameNumber - y.frameNumber);
+    const stretches = sampledTagStretches(tags, from.frames, from.last).flatMap(([a, b]): Clip[] =>
+      from.clips
+        ? from.clips
+            .map(([c, d]): Clip => [Math.max(a, c), Math.min(b, d)])
+            .filter(([x, y]) => x <= y)
+        : [[a, b]],
+    );
+    for (const [a, b] of stretches) {
+      const first = sorted.find((t) => t.frameNumber >= a && t.frameNumber <= b) ?? sorted[0]!;
+      const lo = Math.max(a, here.first);
+      const hi = Math.min(b, here.last);
+      const pieces: Clip[] = kept
+        ? kept.filter((f) => f >= lo && f <= hi).map((f): Clip => [f, f])
+        : (here.clips ?? [[lo, hi] as Clip])
+            .map(([c, d]): Clip => [Math.max(lo, c), Math.min(hi, d)])
+            .filter(([x, y]) => x <= y);
+      for (const [s, e] of pieces.length ? pieces : [[a, b] as Clip]) {
+        out.push({
+          ...first,
+          id: newId(),
+          frameNumber: s,
+          frameStart: e > s ? s : null,
+          frameEnd: e > s ? e : null,
+        });
+        outLayers.push(layer);
+      }
+    }
+  }
+  return { anns: out, layers: outLayers, before, after: out.length - start };
+}
+
 export function cocoToAnnotations(
   data: RawRecord,
   labels: Label[],
   skips: ImportSkips = emptySkips(),
   byNumber = false,
+  /** The frames of the sample the file is loaded into: tags made on other
+   *  sampled frames are loaded over the frames they stand for. */
+  here: FrameWindow | null = null,
 ): EditorAnnotation[] {
   const grid = fromFileGrid(data);
   // The file declares the file's grid but not the conversion. Every shape
@@ -574,6 +684,17 @@ export function cocoToAnnotations(
     layers.push(
       `${a.final === true ? 'final' : 'layer'}\u0000${typeof a.created_by === 'string' ? a.created_by : ''}`,
     );
+  }
+  const sampled = here ? sampledFramesOf(data, grid) : null;
+  const sameFrames =
+    sampled != null &&
+    here?.kept != null &&
+    here.kept.size === sampled.frames.length &&
+    sampled.frames.every((f) => here.kept!.has(f));
+  if (here && sampled && !sameFrames) {
+    const spread = overTheirStretches(out, layers, sampled, here);
+    if (spread.before > 0) skips.sampledTags = { before: spread.before, after: spread.after };
+    return apartByLayer(spread.anns, spread.layers);
   }
   return apartByLayer(out, layers);
 }

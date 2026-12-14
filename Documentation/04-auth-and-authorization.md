@@ -807,7 +807,7 @@ Two uploads are passed on as they arrive:
 - **A model file** (up to 2 GB). nginx checks the token first. The API checks the stated size
   (`upload_length`), then passes the file to the AI service unparsed.
 
-The stream files the API serves (playlists, segments, thumbnails) must resolve inside the
+The stream files the API serves (playlists, segments, sound, thumbnails) must resolve inside the
 dataset's own folder. The worker writes that folder, and a link planted there could otherwise
 point at any file the API can read.
 
@@ -908,13 +908,14 @@ A deactivated account cannot sign in, its sessions end, and its work stays attri
 ### Rate limiting
 
 `RateLimitMiddleware` in `middleware.py` is on unless `ANNOTATEHQ_RATE_LIMIT_ENABLED=false`. It
-uses a one-minute sliding window in Redis, with seven separate budgets:
+uses a one-minute sliding window in Redis, with eight separate budgets:
 
 | Budget | Per minute | Counted per | Covers |
 |--------|-----------|-------------|--------|
 | sign-in | 60 | client address | sign-in, registration and password change. A successful sign-in or registration is not counted, because after an upgrade a whole office signs in at once. |
 | refresh | 60 | the person whose verified refresh cookie it is, else the address | token refresh. Every page load and every fifteen minutes of work refreshes, so it has its own budget. |
-| heavy | 6 | person, else address | `POST` to an `/upload` or `/reprocess` route (videos, model files) |
+| uploads | 30 | person, else address | `POST` to an `/upload` route (videos, scans, model files). A folder of files uploads one after the other; a refused one waits the `Retry-After` time in the browser and is sent again. |
+| heavy | 6 | person, else address | `POST` to a `/reprocess` route |
 | exports | 30 | person, else address | the dataset and statistics exports, and a sample's tracked shapes. One sample's COCO (`/api/exports/sample/...`) is cheap and stays on the general budget. |
 | members | 20 | person, else address | adding a member to an organization, whose answer says whether an account exists for an email |
 | streams | 1,500 | person, else address | video stream pieces (`/api/media/<dataset>/hls/...`) and dataset thumbnails. A player fetches a piece every second or so, and many while seeking, and each one checks the caller against the database. |

@@ -83,7 +83,8 @@ interface Props {
 }
 
 /** The "New Sample" dialog of a dataset's page: a whole video or scan, a
- *  range of it, a reduced frame rate, or a sampled set of its frames. */
+ *  range of it, a reduced frame rate, or a sampled set of its frames. A video
+ *  made of clips of other videos takes only the whole video. */
 export default function CreateSampleDialog({
   open,
   onClose,
@@ -231,60 +232,64 @@ export default function CreateSampleDialog({
             autoFocus
           />
         </div>
-        <div className="field-stack">
-          <span id={`${formId}-type`} className="field-label">
-            Type
-          </span>
-          <div className="flex gap-2" role="group" aria-labelledby={`${formId}-type`}>
-            <button
-              onClick={() => setSampleType('full_video')}
-              aria-pressed={sampleType === 'full_video'}
-              className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                sampleType === 'full_video'
-                  ? 'border-brand-500 bg-brand-50 text-brand-700'
-                  : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-              }`}
-            >
-              {isScan ? 'Whole scan' : 'Full video'}
-            </button>
-            <button
-              onClick={() => setSampleType('frame_range')}
-              aria-pressed={sampleType === 'frame_range'}
-              className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                sampleType === 'frame_range'
-                  ? 'border-brand-500 bg-brand-50 text-brand-700'
-                  : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-              }`}
-            >
-              {isScan ? 'Slice range' : 'Frame range'}
-            </button>
-            {/* A scan has no frame rate to reduce. */}
-            {!isScan && (
+        {/* A video made of clips of other videos takes full-video samples
+            only (and samples of clips, made in the editor). */}
+        {!dataset.made_from && (
+          <div className="field-stack">
+            <span id={`${formId}-type`} className="field-label">
+              Type
+            </span>
+            <div className="flex gap-2" role="group" aria-labelledby={`${formId}-type`}>
               <button
-                onClick={() => setSampleType('reduced_fps')}
-                aria-pressed={sampleType === 'reduced_fps'}
+                onClick={() => setSampleType('full_video')}
+                aria-pressed={sampleType === 'full_video'}
                 className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                  sampleType === 'reduced_fps'
+                  sampleType === 'full_video'
                     ? 'border-brand-500 bg-brand-50 text-brand-700'
                     : 'border-slate-200 text-slate-500 hover:bg-slate-50'
                 }`}
               >
-                Reduce fps
+                {isScan ? 'Whole scan' : 'Full video'}
               </button>
-            )}
-            <button
-              onClick={() => setSampleType('sampled')}
-              aria-pressed={sampleType === 'sampled'}
-              className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                sampleType === 'sampled'
-                  ? 'border-brand-500 bg-brand-50 text-brand-700'
-                  : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-              }`}
-            >
-              Sampled
-            </button>
+              <button
+                onClick={() => setSampleType('frame_range')}
+                aria-pressed={sampleType === 'frame_range'}
+                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                  sampleType === 'frame_range'
+                    ? 'border-brand-500 bg-brand-50 text-brand-700'
+                    : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                }`}
+              >
+                {isScan ? 'Slice range' : 'Frame range'}
+              </button>
+              {/* A scan has no frame rate to reduce. */}
+              {!isScan && (
+                <button
+                  onClick={() => setSampleType('reduced_fps')}
+                  aria-pressed={sampleType === 'reduced_fps'}
+                  className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                    sampleType === 'reduced_fps'
+                      ? 'border-brand-500 bg-brand-50 text-brand-700'
+                      : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                  }`}
+                >
+                  Reduce fps
+                </button>
+              )}
+              <button
+                onClick={() => setSampleType('sampled')}
+                aria-pressed={sampleType === 'sampled'}
+                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                  sampleType === 'sampled'
+                    ? 'border-brand-500 bg-brand-50 text-brand-700'
+                    : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                }`}
+              >
+                Sampled
+              </button>
+            </div>
           </div>
-        </div>
+        )}
         {sampleType === 'reduced_fps' && (
           <div className="field-stack">
             <label className="field-label" htmlFor={`${formId}-reduce-fps`}>

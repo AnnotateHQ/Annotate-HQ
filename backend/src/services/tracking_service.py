@@ -943,11 +943,13 @@ async def tracked_coco(
             .scalars()
             .all()
         )
+        joined = sample_clips.clips_from(dataset.made_from)
         info = {
             "description": f"Annotate HQ tracked shapes: {dataset.name} / {sample.name}",
             "schema": "annotatehq-coco-1",
             "date_created": datetime.now(UTC).isoformat(),
             "dataset": {"id": str(dataset.id), "name": dataset.name},
+            **({"clips_from": joined} if joined else {}),
             "sample": {
                 "id": str(sample.id),
                 "name": sample.name,

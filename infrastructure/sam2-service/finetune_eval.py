@@ -22,6 +22,11 @@ import numpy as np
 # claim the fine-tune helped: training noise alone can move IoU by a few points.
 DEFAULT_MIN_DELTA = 0.01
 
+# With fewer test frames than this, the comparison means nothing: no verdict is
+# given, only that it is too few to tell. The model list's badge uses the same
+# number (frontend/src/lib/finetuneVerdict.ts).
+MIN_FRAMES_TO_JUDGE = 5
+
 
 def mask_iou(a: np.ndarray, b: np.ndarray) -> float:
     """Intersection-over-union of two binary masks. Two empty masks agree
@@ -112,9 +117,21 @@ def verdict(
             "headline": "No evaluation could be run (not enough frames kept aside).",
         }
 
+    where = "propagation" if primary_kind == "propagation" else "prompted segmentation"
+    if primary["frames"] < MIN_FRAMES_TO_JUDGE:
+        return {
+            "beats_base": False,
+            "recommended": False,
+            "primary_test": primary_kind,
+            "min_delta": min_delta,
+            "headline": (
+                f"Checked on {primary['frames']} frame{'' if primary['frames'] == 1 else 's'} "
+                "only: too few to tell whether it beats base SAM2."
+            ),
+        }
+
     beats = primary["delta"] >= min_delta and primary["win_rate"] >= 0.5
     delta_pct = primary["delta"] * 100.0
-    where = "propagation" if primary_kind == "propagation" else "prompted segmentation"
 
     if beats:
         headline = (

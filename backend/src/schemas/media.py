@@ -32,6 +32,9 @@ class UploadFields(BaseModel):
 
     stream_quality: StreamQuality = ANNOTATION_RUNG
     target_fps: TargetFps | None = None
+    #: Keep the video's sound, played by the editor in step with the pictures.
+    #: Kept at a lower frame rate too; a scan has none.
+    keep_sound: bool = True
 
 
 class ReprocessRequest(BaseModel):

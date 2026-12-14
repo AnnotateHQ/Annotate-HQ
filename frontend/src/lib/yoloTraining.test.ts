@@ -95,12 +95,21 @@ describe('merging the labels by sample and frame', () => {
 
 describe('folding samples into videos', () => {
   it('captures a frame two samples of one video share once, with both their objects', () => {
-    const merged = mergeLabelSamples([
-      [sample('s1', 'd1', { 4: ['a'] }), sample('s2', 'd1', { 4: ['b'], 8: ['b'] })],
-    ]);
+    const s2 = sample('s2', 'd1', { 8: ['b'] });
+    s2.framesByNumber.set(4, new Map([['s2/b', [tri(40)]]]));
+    const merged = mergeLabelSamples([[sample('s1', 'd1', { 4: ['a'] }), s2]]);
     const videos = foldYoloVideos(merged);
     expect(videos).toHaveLength(1);
     expect(videos[0]!.framesByNumber.get(4)).toHaveLength(2);
+    expect(frameTotal(videos)).toBe(2);
+  });
+
+  it('takes once an object copied into a sample of clips (same label, same outline)', () => {
+    const merged = mergeLabelSamples([
+      [sample('whole', 'd1', { 4: ['a'], 8: ['a'] }), sample('clips', 'd1', { 4: ['a'] })],
+    ]);
+    const videos = foldYoloVideos(merged);
+    expect(videos[0]!.framesByNumber.get(4)).toEqual([{ cls: 0, polygons: [tri(0)] }]);
     expect(frameTotal(videos)).toBe(2);
   });
 });

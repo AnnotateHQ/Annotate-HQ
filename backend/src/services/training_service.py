@@ -63,6 +63,7 @@ from src.services import (
     consensus,
     final_set_service,
     media_words,
+    sample_clips,
     sample_metrics,
 )
 from src.services.agreement_math import AgreementTooLarge, WorkBudget
@@ -123,6 +124,9 @@ class SampleExamples:
     # (frame, object key) -> the words written on the object ("left hand"),
     # for the objects that have some. A training export writes them.
     words: dict[tuple[int, str], str] = field(default_factory=dict)
+    # For a video joined from clips, the videos its clips come from (id and
+    # name): the same pictures.
+    clips_from: list[dict[str, str]] = field(default_factory=list)
 
     def add(self, frame: int, key: str, ring: Ring, words: str | None = None) -> None:
         self.frames.setdefault(frame, {}).setdefault(key, []).append(ring)
@@ -146,6 +150,7 @@ class SampleExamples:
             "examples": self.examples,
             "note": self.note,
             "pending": self.pending,
+            "clips_from": self.clips_from,
             "frames": [
                 {
                     "frame": f,
@@ -838,6 +843,7 @@ async def examples(
         ex = SampleExamples(
             sample.id, sample.name, ds.id, ds.name, float(ds.fps or 30), chosen, note=note
         )
+        ex.clips_from = sample_clips.joined_from(ds.made_from)
         work = [a for a in here if not a.is_final]
         might = False  # whether this sample's layer could have given anything
         if chosen == "final":

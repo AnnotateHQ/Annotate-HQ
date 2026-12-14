@@ -13,11 +13,14 @@ export async function uploadVideo(
   targetFps?: number | null,
   /** Stops the upload (the server keeps nothing of a file cut short). */
   signal?: AbortSignal,
+  /** Keep the video's sound, at the file's frame rate or a lower one. */
+  keepSound = true,
 ): Promise<void> {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('stream_quality', streamQuality);
   if (targetFps != null) formData.append('target_fps', String(targetFps));
+  formData.append('keep_sound', keepSound ? 'true' : 'false');
   await api.post(`/media/${datasetId}/upload`, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 0, // no timeout for large uploads
@@ -50,6 +53,17 @@ export async function resetVideoStatus(datasetId: string): Promise<{ detail: str
   // back to `pending` only when nothing can be served. The detail tells which
   // happened, and the caller shows it as is.
   const { data } = await api.post<{ detail: string }>(`/media/${datasetId}/reset-status`);
+  return data;
+}
+
+/** The sound of a video, played by the editor beside the pictures. Fetched
+ *  whole with the session's token: an audio element cannot send it. */
+export async function fetchVideoSound(datasetId: string, signal?: AbortSignal): Promise<Blob> {
+  const { data } = await api.get<Blob>(`/media/${datasetId}/sound`, {
+    responseType: 'blob',
+    timeout: 0,
+    signal,
+  });
   return data;
 }
 

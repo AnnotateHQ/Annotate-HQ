@@ -65,7 +65,7 @@ registered the outermost** layer. A request therefore passes through them in thi
 |-------|-----------|----------------|
 | outer | `CORSMiddleware` | answers preflight requests and checks allowed origins, methods and headers |
 | | `SecurityHeadersMiddleware` | sets CSP, `X-Frame-Options`, HSTS in production, and `Cache-Control: no-store` unless a route sets its own |
-| | `RateLimitMiddleware` | counts requests in a sliding window per client in Redis and answers `429` when the limit is passed. Failed sign-ins, token refresh, uploads and reprocessing, exports, member adds, video streams and everything else have separate budgets (see [04](04-auth-and-authorization.md#security-posture-auth--upload-surface)) |
+| | `RateLimitMiddleware` | counts requests in a sliding window per client in Redis and answers `429` when the limit is passed. Failed sign-ins, token refresh, uploads, reprocessing, exports, member adds, video streams and everything else have separate budgets (see [04](04-auth-and-authorization.md#security-posture-auth--upload-surface)) |
 | | `RequestIdMiddleware` | assigns or sanitizes `X-Request-ID`, and binds it and the client address to the request for logging |
 | | `AccessLogMiddleware` | writes one log line per request: address, user, status, latency, method, path. Successful video stream reads are not logged |
 | | `EarlyAuthMiddleware` | refuses a write (POST, PUT, PATCH, DELETE) that has no valid access token, **before its body is read**. Details below the table |

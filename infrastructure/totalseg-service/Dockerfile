@@ -12,11 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The CPU build of PyTorch by default (about 200 MB, not the 3 GB of the CUDA
 # one); a GPU server builds with
-#   --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu121
+#   --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu130
 # PyTorch is pinned here only, where its index is known; requirements.txt
 # leaves it to this line.
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
-RUN pip install --no-cache-dir torch==2.5.1 torchvision==0.20.1 --index-url "$TORCH_INDEX"
+RUN pip install --no-cache-dir torch==2.13.0 torchvision==0.28.0 --index-url "$TORCH_INDEX"
 
 COPY requirements.txt .
 # The same index again, so pip does not take torchvision from PyPI, built for

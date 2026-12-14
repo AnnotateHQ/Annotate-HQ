@@ -1,37 +1,27 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { Link, Navigate, useParams, useNavigate } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  Film,
-  Scan,
-  Plus,
-  Tag,
-  Search,
-  ChevronRight,
-  Trash2,
-  SlidersHorizontal,
-} from 'lucide-react';
+import { Clapperboard, Film, Scan, Search, ChevronRight, Trash2, Upload } from 'lucide-react';
 import { deleteWorkspace } from '@/api/workspaces';
-import { fetchDatasets, createDataset } from '@/api/datasets';
+import { fetchDatasets } from '@/api/datasets';
 import { useThumbnail } from '@/hooks/useThumbnail';
 import { useToastStore } from '@/stores/toastStore';
 import { useAuthStore } from '@/stores/authStore';
 import { useUploadStore, type UploadInFlight } from '@/stores/uploadStore';
 import { isAdminRole, isManagerRole } from '@/lib/roles';
-import Modal from '@/components/ui/Modal';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import ResourceProblem from '@/components/ui/ResourceProblem';
 import PageLoader from '@/components/ui/PageLoader';
 import { useWorkspaceRoute } from '@/hooks/useWorkspaceRoute';
 import WorkspaceKindBadge from '@/components/dashboard/WorkspaceKindBadge';
+import MultiUploadDialog from '@/components/dashboard/MultiUploadDialog';
+import WorkspaceClipsDialog from '@/components/dashboard/WorkspaceClipsDialog';
+import WorkspaceActionsMenu from '@/components/dashboard/WorkspaceActionsMenu';
 import { kindOf } from '@/lib/workspaceKind';
-import { isBlankName } from '@/lib/names';
-import { MAX_LENGTH } from '@/lib/fieldChecks';
 import { formatFps } from '@/lib/streamQuality';
 import { readScanMeta, roundMm, seriesChoice } from '@/lib/scanSeries';
 import type { Dataset } from '@/types';
 import { extractErrorMessage } from '@/lib/apiErrors';
-import { useMutateOnce } from '@/hooks/useMutateOnce';
 import { formatNumber } from '@/lib/formatNumber';
 import { removeOnceUnused } from '@/lib/orgCache';
 import { datasetsPollMs } from '@/lib/datasetPolling';
@@ -69,10 +59,33 @@ function DatasetThumbnail({
 }
 
 /** The dataset's status from the server, or the upload progress while this
- *  tab is sending the video. */
-function CardStatus({ ds, upload }: { ds: Dataset; upload?: UploadInFlight }) {
+ *  tab is sending the video, or waiting to send it. */
+function CardStatus({
+  ds,
+  upload,
+  waiting,
+  failed,
+}: {
+  ds: Dataset;
+  upload?: UploadInFlight;
+  waiting: boolean;
+  /** This tab's last upload here failed (its reason is on the dataset's page). */
+  failed: boolean;
+}) {
+  if (upload?.waiting || (waiting && !upload))
+    return <span className="badge-slate">waiting to upload</span>;
   if (upload) return <span className="badge-amber">uploading {upload.progress}%</span>;
+  if (failed) return <span className="badge-red">upload failed</span>;
   if (seriesChoice(ds)) return <span className="badge-amber">choose a series</span>;
+  if (ds.made_from && ds.video_status === 'uploading')
+    return <span className="badge-amber">joining clips</span>;
+  // How far processing has gone, as on the dataset's page.
+  if (ds.video_status === 'processing' && ds.processing_progress != null)
+    return (
+      <span className={STATUS_BADGE.processing}>
+        processing {Math.round(ds.processing_progress * 100)}%
+      </span>
+    );
   return <span className={STATUS_BADGE[ds.video_status] ?? 'badge-slate'}>{ds.video_status}</span>;
 }
 
@@ -106,25 +119,23 @@ export default function DatasetsPage() {
   const toast = useToastStore((s) => s.add);
 
   const navigate = useNavigate();
-  const [showCreate, setShowCreate] = useState(false);
+  const [showUpload, setShowUpload] = useState(false);
+  const [showClips, setShowClips] = useState(false);
   const [showDeleteWorkspace, setShowDeleteWorkspace] = useState(false);
-  const [name, setName] = useState('');
-  const [desc, setDesc] = useState('');
   const [search, setSearch] = useState('');
-  const formId = useId();
 
   // Checks that the workspace in the address exists, is open to this person,
   // and belongs to the organization in the address. A missing workspace shows a
-  // problem page, not "No datasets yet" with a New dataset button.
+  // problem page, not "No datasets yet" with an upload button.
   const route = useWorkspaceRoute(orgSlug, workspaceId);
   // Each dataset of a CT scans workspace has a scan; each dataset of a
   // video workspace has a video.
   const isCt = route.workspace?.kind === 'ct';
   const { workspace, org } = route;
 
-  // Creating a dataset is a manager action (the API refuses it for annotators),
-  // so the button is shown only to managers. Offering it to an annotator would
-  // only produce a 403 after they have filled in the form.
+  // Uploading makes datasets, a manager action (the API refuses it for
+  // annotators), so the button is shown only to managers. Offering it to an
+  // annotator would only produce a 403 once the files are chosen.
   const isSuperuser = useAuthStore((s) => s.user?.is_superuser ?? false);
   const canManage = isSuperuser || isManagerRole(org?.my_role);
   // Deleting the workspace needs a higher role than managing it: a manager
@@ -136,6 +147,8 @@ export default function DatasetsPage() {
   // Videos this tab is still sending. The server reports "pending" until it
   // has the whole file.
   const sending = useUploadStore((s) => s.sending);
+  const queued = useUploadStore((s) => s.queued);
+  const failed = useUploadStore((s) => s.failed);
   const { data: datasets = [], isLoading } = useQuery({
     queryKey: ['datasets', workspaceId],
     queryFn: () => fetchDatasets(workspaceId!),
@@ -145,23 +158,6 @@ export default function DatasetsPage() {
     refetchInterval: (query) =>
       datasetsPollMs(query.state.data ?? [], (id) => useUploadStore.getState().sending[id] != null),
   });
-
-  const createMutation = useMutation({
-    mutationFn: () =>
-      createDataset(workspaceId!, { name: name.trim(), description: desc || undefined }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['datasets', workspaceId] });
-      // The Assignments page names each sample's dataset, so refetch it.
-      void queryClient.invalidateQueries({ queryKey: ['my-samples-enriched'] });
-      setShowCreate(false);
-      setName('');
-      setDesc('');
-      toast('success', 'Dataset created');
-    },
-    onError: (err) =>
-      toast('error', extractErrorMessage(err, 'Failed to create dataset'), { cause: err }),
-  });
-  const createOnce = useMutateOnce(createMutation);
 
   const deleteWorkspaceMutation = useMutation({
     mutationFn: (password: string) => deleteWorkspace(workspaceId!, password),
@@ -216,22 +212,21 @@ export default function DatasetsPage() {
           <WorkspaceKindBadge kind={kindOf(workspace)} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to={`/org/${orgSlug}/ws/${workspaceId}/labels`}
-            className="inline-flex items-center gap-1.5 rounded-md border border-purple-300 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-purple-700 shadow-sm hover:bg-purple-100 hover:border-purple-400 transition-colors"
-          >
-            <Tag size={14} /> Labels
-          </Link>
-          <Link
-            to={`/org/${orgSlug}/ws/${workspaceId}/models`}
-            className="inline-flex items-center gap-1.5 rounded-md border border-purple-300 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-purple-700 shadow-sm hover:bg-purple-100 hover:border-purple-400 transition-colors"
-          >
-            <SlidersHorizontal size={14} /> Models
-          </Link>
           {canManage && (
-            <button onClick={() => setShowCreate(true)} className="btn-primary gap-1.5">
-              <Plus size={14} /> New dataset
-            </button>
+            <>
+              <WorkspaceActionsMenu
+                actions={[
+                  {
+                    label: isCt ? 'Samples from slice marks' : 'Create clips',
+                    icon: <Clapperboard size={14} />,
+                    onSelect: () => setShowClips(true),
+                  },
+                ]}
+              />
+              <button onClick={() => setShowUpload(true)} className="btn-primary gap-1.5">
+                <Upload size={14} /> {isCt ? 'Upload scans' : 'Upload videos'}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -263,11 +258,9 @@ export default function DatasetsPage() {
             <p className="text-sm font-medium text-slate-500">
               {datasets.length === 0 ? 'No datasets yet' : 'No matching datasets'}
             </p>
-            {datasets.length === 0 && (
+            {datasets.length === 0 && !canManage && (
               <p className="text-xs text-slate-400 mt-1">
-                {canManage
-                  ? `Create a dataset and upload a ${isCt ? 'CT scan' : 'video'} to get started`
-                  : 'Datasets appear here once an owner, admin or manager creates them.'}
+                Datasets appear here once an owner, admin or manager creates them.
               </p>
             )}
           </div>
@@ -319,7 +312,12 @@ export default function DatasetsPage() {
 
               {/* Footer */}
               <div className="flex items-center justify-between border-t border-slate-100 px-4 py-2">
-                <CardStatus ds={ds} upload={sending[ds.id]} />
+                <CardStatus
+                  ds={ds}
+                  upload={sending[ds.id]}
+                  waiting={!!queued[ds.id]}
+                  failed={!!failed[ds.id] && ds.video_status === 'pending'}
+                />
                 {ds.width && ds.height && (
                   <span className="text-[0.625rem] font-mono text-slate-400">
                     {ds.width}×{ds.height}
@@ -351,60 +349,28 @@ export default function DatasetsPage() {
         </div>
       )}
 
-      {/* Create modal */}
-      <Modal
-        open={showCreate}
-        onClose={() => setShowCreate(false)}
-        title="New Dataset"
-        onSubmit={() => !isBlankName(name) && !createMutation.isPending && createOnce()}
-        footer={
-          <>
-            <button className="btn-secondary" onClick={() => setShowCreate(false)}>
-              Cancel
-            </button>
-            <button
-              className="btn-primary"
-              disabled={isBlankName(name) || createMutation.isPending}
-              onClick={() => createOnce()}
-            >
-              {createMutation.isPending ? 'Creating…' : 'Create dataset'}
-            </button>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          <div className="field-stack">
-            <label className="field-label" htmlFor={`${formId}-name`}>
-              Dataset name
-            </label>
-            <input
-              id={`${formId}-name`}
-              className="input"
-              value={name}
-              maxLength={MAX_LENGTH.datasetName}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={isCt ? 'e.g. Abdomen CT 012' : 'e.g. Cholecystectomy Phase 1'}
-              autoFocus
-            />
-          </div>
-          <div className="field-stack">
-            <label className="field-label" htmlFor={`${formId}-description`}>
-              Description (optional)
-            </label>
-            <input
-              id={`${formId}-description`}
-              className="input"
-              value={desc}
-              maxLength={MAX_LENGTH.datasetDescription}
-              onChange={(e) => setDesc(e.target.value)}
-              placeholder="Short description…"
-            />
-          </div>
-          <p className="text-xs text-slate-500">
-            {isCt ? 'One scan per dataset.' : 'One video per dataset.'}
-          </p>
-        </div>
-      </Modal>
+      {showUpload && (
+        <MultiUploadDialog
+          workspaceId={workspaceId!}
+          kind={workspace.kind}
+          existingNames={new Set(datasets.map((d) => d.name))}
+          onClose={() => setShowUpload(false)}
+          onCreated={() => {
+            void queryClient.invalidateQueries({ queryKey: ['datasets', workspaceId] });
+            void queryClient.invalidateQueries({ queryKey: ['my-samples-enriched'] });
+          }}
+        />
+      )}
+
+      {showClips && (
+        <WorkspaceClipsDialog
+          workspaceId={workspaceId!}
+          scan={isCt}
+          videoCount={datasets.filter((d) => d.video_status === 'ready').length}
+          fps={Object.fromEntries(datasets.map((d) => [d.id, d.fps]))}
+          onClose={() => setShowClips(false)}
+        />
+      )}
 
       <ConfirmDialog
         open={showDeleteWorkspace}

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import AccountPage from './AccountPage';
 import { useAuthStore } from '@/stores/authStore';
+import { useToastStore } from '@/stores/toastStore';
 
 const { api } = vi.hoisted(() => ({ api: { updateMe: vi.fn(), changePassword: vi.fn() } }));
 vi.mock('@/api/auth', () => ({ updateMe: api.updateMe, changePassword: api.changePassword }));
@@ -28,7 +29,12 @@ function renderPage() {
 beforeEach(() => {
   vi.clearAllMocks();
   useAuthStore.setState({ user: USER });
-  api.updateMe.mockImplementation(async (body: { full_name?: string }) => ({ ...USER, ...body }));
+  // As the server: the whole user back, with what was sent changed.
+  api.updateMe.mockImplementation(async (body: Record<string, string | undefined>) => ({
+    ...useAuthStore.getState().user,
+    ...(body.full_name !== undefined && { full_name: body.full_name }),
+    ...(body.email !== undefined && { email: body.email }),
+  }));
 });
 
 /**
@@ -98,6 +104,25 @@ describe('AccountPage email', () => {
       email: 'ann@new.example',
       current_password: 'pw',
     });
+  });
+
+  // A new email ends every session, as a new password does: the message says so.
+  it('says to sign in again after a new address, and only then', async () => {
+    renderPage();
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'ann@new.example' } });
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((x) => x.message)).toContain(
+        'Email changed. Sign in again with the new one.',
+      ),
+    );
+    useToastStore.setState({ toasts: [] });
+    fireEvent.change(screen.getByLabelText('Full Name'), { target: { value: 'Ann Jones' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((x) => x.message)).toEqual(['Profile updated']),
+    );
   });
 });
 

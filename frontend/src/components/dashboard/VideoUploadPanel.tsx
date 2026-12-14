@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { fetchAppConfig } from '@/api/config';
-import { Upload, AlertCircle, AlertTriangle, Info, Loader2 } from 'lucide-react';
+import { Upload, AlertCircle, AlertTriangle, Clock, Info, Loader2 } from 'lucide-react';
 import { resetVideoStatus, reprocessVideo, type StreamQuality } from '@/api/media';
 import { fetchDataset } from '@/api/datasets';
 import { useToastStore } from '@/stores/toastStore';
@@ -29,8 +29,8 @@ import {
 } from '@/lib/streamQuality';
 import Modal from '@/components/ui/Modal';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import { errorCode, extractErrorMessage, httpStatus } from '@/lib/apiErrors';
-import { ErrorCode } from '@/lib/errorCodes';
+import { extractErrorMessage, httpStatus } from '@/lib/apiErrors';
+import { sentAlready, storedName } from '@/lib/uploadOutcome';
 import { forgetProcessingStart, processingStartedAt } from '@/lib/processingClock';
 
 interface Props {
@@ -53,35 +53,9 @@ interface Props {
   scan?: boolean;
   /** The kind of file the dataset's workspace takes: scans or videos. */
   workspaceKind?: WorkspaceKind;
+  /** The video is made by the server from clips of other videos (Dataset.made_from). */
+  madeFromClips?: boolean;
   onChange: () => void;
-}
-
-/** True when the server refused the upload because the dataset is already processing a
- *  video: either an earlier copy of this same upload or someone else's (see startUpload). */
-function sentAlready(err: unknown): boolean {
-  return httpStatus(err) === 409 && errorCode(err) === ErrorCode.ALREADY_PROCESSING;
-}
-
-/** Returns a file's name as the server stores it (media_validation.sanitize_filename): the
- *  last part of the path, with characters other than letters, digits, dots, hyphens,
- *  underscores and spaces replaced by "_", cut to at most 150 bytes with the extension
- *  kept. */
-function storedName(name: string): string {
-  const safe = name.slice(name.lastIndexOf('/') + 1).replace(/[^\p{L}\p{N}_.\- ]/gu, '_');
-  const bytes = (t: string) => new TextEncoder().encode(t).length;
-  // Dots at the start of the name do not begin an extension.
-  const dot = safe.lastIndexOf('.');
-  const hasExt = dot > safe.length - safe.replace(/^\.+/, '').length;
-  let stem = hasExt ? safe.slice(0, dot) : safe;
-  let ext = hasExt ? safe.slice(dot) : '';
-  if (bytes(ext) > 16) [stem, ext] = [safe, ''];
-  const room = 150 - bytes(ext);
-  let cut = '';
-  for (const ch of stem) {
-    if (bytes(cut + ch) > room) break;
-    cut += ch;
-  }
-  return cut || ext ? (cut || 'upload') + ext : 'upload';
 }
 
 /** A processing job updates its dataset row every 15 s. After this many seconds without an
@@ -107,6 +81,7 @@ export default function VideoUploadPanel({
   canReset = true,
   scan = false,
   workspaceKind,
+  madeFromClips = false,
   onChange,
 }: Props) {
   // The word for what this dataset contains, matching its workspace.
@@ -132,6 +107,8 @@ export default function VideoUploadPanel({
   const sendVideo = useUploadStore((s) => s.send);
   const clearFailure = useUploadStore((s) => s.clearFailure);
   const cancelUpload = useUploadStore((s) => s.cancel);
+  // A file picked with others on the workspace page, waiting for its turn to upload.
+  const queuedFile = useUploadStore((s) => s.queued[datasetId]?.fileName);
   // Cancelling asks for confirmation first: nothing of a cancelled upload is kept, and a large
   // file takes a long time to send again.
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -152,6 +129,8 @@ export default function VideoUploadPanel({
   // null keeps the source rate. Only rates below the source rate are offered (the backend
   // ignores higher ones), or every rate when the browser could not read the file's rate.
   const [chosenFps, setChosenFps] = useState<number | null>(null);
+  // Keep the video's sound, at the file's frame rate or a lower one.
+  const [keepSound, setKeepSound] = useState(true);
   const [inspecting, setInspecting] = useState(false);
   // The server's upload size limit, fetched so this panel does not keep its own copy of a
   // number the deployment can change. null until it is known.
@@ -169,8 +148,11 @@ export default function VideoUploadPanel({
   // has the whole file, and a second upload would race the first. Only managers may upload
   // (the server refuses anyone else), so others are told who uploads the video instead of
   // seeing a drop zone.
-  const noVideoYet = (videoStatus === 'pending' || videoStatus === 'error') && !uploading;
-  const showUploadZone = noVideoYet && canReset;
+  const noVideoYet =
+    (videoStatus === 'pending' || videoStatus === 'error') && !uploading && !queuedFile;
+  // A video joined from clips has their annotations from the start, on its
+  // frames, so another file cannot take its place.
+  const showUploadZone = noVideoYet && canReset && !madeFromClips;
   const isProcessing = videoStatus === 'uploading' || videoStatus === 'processing';
   const idle = processingIdleSeconds ?? 0;
   // Processing with no update for a while has stopped. A job still waiting for the worker may
@@ -210,6 +192,7 @@ export default function VideoUploadPanel({
     // KEEP_ORIGINAL when the browser could not read the size.
     setChosenQuality(size ? nativeQuality(size.height, size.width) : KEEP_ORIGINAL);
     setChosenFps(null);
+    setKeepSound(true);
     setPendingFile({
       file,
       size,
@@ -247,7 +230,7 @@ export default function VideoUploadPanel({
 
   // Runs to the end even if the person leaves this page meanwhile, so the toasts name the
   // file: by then the person may be looking at another dataset.
-  async function startUpload(file: File, quality: StreamQuality, fps: number | null) {
+  async function startUpload(file: File, quality: StreamQuality, fps: number | null, sound = true) {
     // A cancel confirmation left over from an earlier upload must not open over this one.
     setConfirmCancel(false);
     // Check the file is still readable before sending. A file moved or deleted since it was
@@ -267,7 +250,7 @@ export default function VideoUploadPanel({
       return;
     }
     try {
-      await sendVideo(datasetId, file, quality, fps);
+      await sendVideo(datasetId, file, quality, fps, sound);
       setConfirmCancel(false);
       onChange();
       toast('success', `${file.name} uploaded, processing started`);
@@ -446,19 +429,61 @@ export default function VideoUploadPanel({
         </div>
       )}
 
+      {queuedFile && !uploading && (
+        <div className="page-section px-5 py-4">
+          <div className="flex items-center gap-3">
+            <Clock size={16} className="text-slate-400 flex-shrink-0" />
+            <span className="text-sm font-medium text-slate-700">Waiting to upload</span>
+            <span className="text-xs text-slate-400 truncate min-w-0">{queuedFile}</span>
+            {/* Nothing has been sent yet, so cancelling asks for no confirmation. */}
+            <button
+              className="btn-secondary text-xs ml-auto flex-shrink-0"
+              onClick={() => {
+                cancelUpload(datasetId);
+                toast('warning', `Upload of ${queuedFile} cancelled.`);
+              }}
+            >
+              Cancel upload
+            </button>
+          </div>
+          <p className="text-xs text-slate-500 mt-2">
+            Files picked together upload one at a time. Keep this tab open until they finish.
+          </p>
+        </div>
+      )}
+
       {/* Upload progress */}
       {inFlight && (
         <div className="page-section px-5 py-4">
           <div className="flex items-center gap-3 mb-2">
-            <Loader2 size={16} className="text-brand-600 animate-spin" />
-            <span className="text-sm font-medium text-slate-700">Uploading… {uploadProgress}%</span>
+            {inFlight.waiting ? (
+              <Clock size={16} className="text-slate-400 flex-shrink-0" />
+            ) : (
+              <Loader2 size={16} className="text-brand-600 animate-spin" />
+            )}
+            <span
+              className="text-sm font-medium text-slate-700"
+              title={
+                inFlight.waiting
+                  ? 'Too many uploads in the last minute: it is sent again in a minute.'
+                  : undefined
+              }
+            >
+              {inFlight.waiting ? 'Waiting to upload' : `Uploading… ${uploadProgress}%`}
+            </span>
             <span className="text-xs text-slate-400 truncate min-w-0">{inFlight.fileName}</span>
             {/* Once the upload has ended there is nothing to cancel. The button is
                 hidden but keeps its space, so the layout does not shift before the
                 processing view replaces it. */}
             <button
               className={`btn-secondary text-xs ml-auto flex-shrink-0 ${uploadEnded ? 'invisible' : ''}`}
-              onClick={() => setConfirmCancel(true)}
+              onClick={() => {
+                // Nothing is being sent while it waits, so cancelling asks nothing.
+                if (inFlight.waiting) {
+                  cancelUpload(datasetId);
+                  toast('warning', `Upload of ${inFlight.fileName} cancelled.`);
+                } else setConfirmCancel(true);
+              }}
               disabled={uploadEnded}
             >
               Cancel upload
@@ -516,9 +541,11 @@ export default function VideoUploadPanel({
           <div className="flex-1 min-w-0">
             <p className="font-medium">
               {videoStatus === 'uploading'
-                ? scanWords
-                  ? 'Waiting to read the scan…'
-                  : 'Waiting for the video worker…'
+                ? madeFromClips
+                  ? 'Joining the clips…'
+                  : scanWords
+                    ? 'Waiting to read the scan…'
+                    : 'Waiting for the video worker…'
                 : scanWords
                   ? 'Reading the scan…'
                   : 'Processing video…'}{' '}
@@ -547,7 +574,7 @@ export default function VideoUploadPanel({
                       ? 'press Reset, then Reprocess.'
                       : 'ask a manager of this organization to reset it.'
                   }`
-                : scanWords
+                : scanWords || (madeFromClips && videoStatus === 'uploading')
                   ? 'Safe to leave this page: it continues in the background.'
                   : 'Generating HLS streams. Safe to leave this page: processing continues in the background.'}
             </p>
@@ -668,7 +695,7 @@ export default function VideoUploadPanel({
               onClick={() => {
                 const picked = pendingFile;
                 setPendingFile(null);
-                if (picked) void startUpload(picked.file, chosenQuality, chosenFps);
+                if (picked) void startUpload(picked.file, chosenQuality, chosenFps, keepSound);
               }}
             >
               Upload
@@ -823,6 +850,20 @@ export default function VideoUploadPanel({
                     streaming resolution can still be changed later. Note that individual samples
                     can be created at a lower frame rate.
                   </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">
+                    Sound
+                  </p>
+                  <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={keepSound}
+                      onChange={(e) => setKeepSound(e.target.checked)}
+                    />
+                    Keep the sound
+                  </label>
                 </div>
               </div>
             );

@@ -13,6 +13,7 @@ import {
 } from '../../lib/yoloTraining';
 import { useFrameNaming } from '@/lib/frameNaming';
 import { extractErrorMessage } from '@/lib/apiErrors';
+import ClipsFromNote from './ClipsFromNote';
 
 interface Props {
   form: WorkspaceYoloForm;
@@ -190,6 +191,7 @@ export default function WorkspaceYoloFields({ form, shapeLabels, formId }: Props
                     {s.note && (
                       <span className="block whitespace-pre-line text-amber-600">{s.note}</span>
                     )}
+                    <ClipsFromNote from={s.clipsFrom} />
                   </span>
                   <span className="shrink-0 text-slate-400">
                     {s.sourceTag ? `${s.sourceTag} · ` : ''}

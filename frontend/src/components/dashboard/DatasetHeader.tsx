@@ -1,4 +1,11 @@
-import { Film, Scan, Settings, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Check, Film, Pencil, Scan, Settings, Trash2, X } from 'lucide-react';
+import { renameDataset } from '@/api/datasets';
+import { extractErrorMessage } from '@/lib/apiErrors';
+import { MAX_LENGTH } from '@/lib/fieldChecks';
+import { isBlankName } from '@/lib/names';
+import { useToastStore } from '@/stores/toastStore';
 import ExportCocoMenu from '@/components/dashboard/ExportCocoMenu';
 import { namingFor, type FrameNaming } from '@/lib/frameNaming';
 import { roundMm } from '@/lib/scanSeries';
@@ -21,6 +28,84 @@ interface Props {
   naming: FrameNaming;
   onQuality: () => void;
   onDelete: () => void;
+}
+
+/** The dataset's name, with a button to rename it (managers and above, the server checks it). */
+function DatasetName({ dataset }: { dataset: Dataset }) {
+  const queryClient = useQueryClient();
+  const toast = useToastStore((s) => s.add);
+  const [name, setName] = useState<string | null>(null);
+  const mut = useMutation({
+    mutationFn: (next: string) => renameDataset(dataset.id, next),
+    onSuccess: () => {
+      setName(null);
+      void queryClient.invalidateQueries({ queryKey: ['dataset', dataset.id] });
+      void queryClient.invalidateQueries({ queryKey: ['datasets', dataset.workspace_id] });
+      toast('success', 'Dataset renamed');
+    },
+    onError: (err) =>
+      toast('error', extractErrorMessage(err, 'Failed to rename dataset'), { cause: err }),
+  });
+  if (name === null)
+    return (
+      <div className="group flex min-w-0 items-center gap-1">
+        <h2
+          className="text-base font-semibold text-slate-900 tracking-tight truncate"
+          title={dataset.name}
+        >
+          {dataset.name}
+        </h2>
+        <button
+          onClick={() => setName(dataset.name)}
+          className="p-0.5 text-slate-300 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:text-brand-600 transition-all flex-shrink-0"
+          title="Rename dataset"
+          aria-label="Rename dataset"
+        >
+          <Pencil size={12} />
+        </button>
+      </div>
+    );
+  return (
+    <form
+      className="flex min-w-0 flex-1 items-center gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (isBlankName(name) || mut.isPending) return;
+        if (name.trim() === dataset.name) setName(null);
+        else mut.mutate(name.trim());
+      }}
+    >
+      <input
+        className="input py-0.5 text-sm flex-1 min-w-0"
+        aria-label="Dataset name"
+        value={name}
+        maxLength={MAX_LENGTH.datasetName}
+        onChange={(e) => setName(e.target.value)}
+        autoFocus
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing) setName(null);
+        }}
+      />
+      <button
+        type="submit"
+        disabled={isBlankName(name) || mut.isPending}
+        className="p-0.5 text-brand-600 hover:text-brand-800 disabled:text-slate-300"
+        title="Save"
+        aria-label="Save"
+      >
+        <Check size={14} />
+      </button>
+      <button
+        type="button"
+        onClick={() => setName(null)}
+        className="p-0.5 text-slate-400 hover:text-slate-600"
+        title="Cancel"
+        aria-label="Cancel"
+      >
+        <X size={14} />
+      </button>
+    </form>
+  );
 }
 
 /** The header of a dataset's page: thumbnail, name, status, video or scan details, and the
@@ -56,12 +141,16 @@ export default function DatasetHeader({
         )}
         <div className="flex-1 min-w-[12rem]">
           <div className="flex items-center gap-2 min-w-0">
-            <h2
-              className="text-base font-semibold text-slate-900 tracking-tight truncate"
-              title={dataset.name}
-            >
-              {dataset.name}
-            </h2>
+            {canManage ? (
+              <DatasetName dataset={dataset} />
+            ) : (
+              <h2
+                className="text-base font-semibold text-slate-900 tracking-tight truncate"
+                title={dataset.name}
+              >
+                {dataset.name}
+              </h2>
+            )}
             <span className="badge-slate flex-shrink-0">{statusLabel}</span>
           </div>
           {dataset.description && (

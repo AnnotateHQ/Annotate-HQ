@@ -176,7 +176,7 @@ so a mirror of the same file needs only the URL. Any other file needs its hash t
 
 | Variable | Default | Passed | What it does |
 |---|---|---|---|
-| `TOTALSEG_DEVICE` | `auto` | yes, when set | `auto` uses the graphics card when PyTorch finds one, and the processor otherwise. `gpu` or `cpu` forces a choice. The bundled image installs the CPU build of PyTorch, and the compose files give this container no graphics card, so it runs on the processor unless you build it with `--build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu121` and give the container a GPU in a compose file of your own. |
+| `TOTALSEG_DEVICE` | `auto` | yes, when set | `auto` uses the graphics card when PyTorch finds one, and the processor otherwise. `gpu` or `cpu` forces a choice. The bundled image installs the CPU build of PyTorch, and the compose files give this container no graphics card, so it runs on the processor unless you build it with `--build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu130` and give the container a GPU in a compose file of your own. |
 | `nnUNet_def_n_proc` | `4`, from `TOTALSEG_THREADS` | yes | Processes nnU-Net uses to prepare a scan and write its result. Set it through `TOTALSEG_THREADS`. |
 | `TOTALSEG_HOME_DIR` | `/app/totalseg`, set in the image | fixed | Where TotalSegmentator's models are stored (the `totalseg-models` volume). They are downloaded on first use. |
 | `TOTALSEG_SCANS_DIR` | `/app/hls` | no | The streams folder, mounted read-only, where the backend writes each scan's volume. |

@@ -727,6 +727,45 @@ async def test_the_export_is_coco_of_what_the_person_may_see(scene, db_session):
     assert len(r.json()["annotations"]) == 6
 
 
+async def test_the_export_of_a_joined_video_says_where_its_clips_come_from(scene, db_session):
+    r = await scene["a1"].get(f"/api/tracking/samples/{scene['sid']}/export")
+    assert "clips_from" not in r.json()["info"]
+    made = {
+        "event": "Smoke",
+        "parts": [
+            {
+                "dataset_id": "a1b2",
+                "dataset_name": "Case A",
+                "first": 100,
+                "last": 599,
+                "at": 0,
+                "frames": 500,
+            },
+            {
+                "dataset_id": "c3d4",
+                "dataset_name": "Case B",
+                "first": 0,
+                "last": 499,
+                "at": 500,
+                "frames": 500,
+            },
+        ],
+    }
+    await db_session.execute(
+        text("UPDATE datasets SET made_from = CAST(:m AS jsonb) WHERE id = :id"),
+        {"m": json.dumps(made), "id": scene["ds"]["id"]},
+    )
+    await db_session.commit()
+    r = await scene["a1"].get(f"/api/tracking/samples/{scene['sid']}/export")
+    assert r.status_code == 200, r.text
+    block = r.json()["info"]["clips_from"]
+    assert [v["name"] for v in block["videos"]] == ["Case A", "Case B"]
+    assert [(p["frame_start"], p["frame_end"], p["video_frame_start"]) for p in block["parts"]] == [
+        (0, 499, 100),
+        (500, 999, 0),
+    ]
+
+
 async def test_an_export_with_nothing_tracked_is_an_empty_file(scene, db_session):
     r = await scene["a1"].get(f"/api/tracking/samples/{scene['sid']}/export")
     assert r.status_code == 200

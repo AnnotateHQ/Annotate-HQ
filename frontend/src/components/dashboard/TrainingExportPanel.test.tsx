@@ -287,7 +287,7 @@ describe('TrainingExportPanel', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: /Download/ }));
     await waitFor(() => expect(click).toHaveBeenCalled());
-    expect((click.mock.instances[0] as unknown as HTMLAnchorElement).getAttribute('href')).toBe(
+    expect((click.mock.instances[0] as HTMLAnchorElement).getAttribute('href')).toBe(
       '/api/training-exports/e1/file?user=u&expires=1&sig=s',
     );
   });

@@ -78,17 +78,15 @@ test('a CT scans workspace says so, and takes only scans', async ({ page }) => {
   await expect(card).toContainText('5 mm');
   await expectScanWords(page, 'the CT workspace page');
 
-  await page.getByRole('button', { name: 'New dataset' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('One scan per dataset.');
-  await dialog.getByLabel(/Dataset name/i).fill('Wrong kind');
-  await dialog.getByRole('button', { name: 'Create dataset' }).click();
-  await expect(dialog).toBeHidden();
-  await page
-    .getByRole('main')
-    .getByRole('link', { name: /Wrong kind/ })
-    .click();
-  await expect(page).toHaveURL(/\/ds\//);
+  await expect(page.getByRole('button', { name: 'Upload scans' })).toBeVisible();
+  // An empty dataset, as an upload that did not finish leaves it.
+  const empty = await api.post(`/api/datasets?workspace_id=${project.workspace.id}`, {
+    headers: auth(user),
+    data: { name: 'Wrong kind' },
+  });
+  expect(empty.ok()).toBe(true);
+  const { id } = (await empty.json()) as { id: string };
+  await page.goto(`/org/${project.org.slug}/ws/${project.workspace.id}/ds/${id}`);
   await expect(page.getByText('Upload a CT scan to this dataset')).toBeVisible();
   await expectScanWords(page, 'an empty CT dataset');
   // A video dropped on a CT scans dataset is refused with a message.
@@ -461,7 +459,9 @@ test('slice marks: ranges in slices, Delete across slices, and a sample from the
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Sample from slice marks' })).toBeVisible();
   await expect(dialog).toContainText('2 slice ranges, 10 slices');
-  await expect(dialog).toContainText('A new sample of this scan, with only these slice ranges.');
+  await expect(dialog).toContainText(
+    'A new sample of this scan, with only these slice ranges and the annotations in them.',
+  );
   await expectScanWords(page, 'the Sample from slice marks dialog');
   await dialog.getByRole('button', { name: 'Create' }).click();
   await dialog.getByRole('link', { name: 'Open it' }).click();

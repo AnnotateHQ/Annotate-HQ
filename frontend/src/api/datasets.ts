@@ -36,6 +36,12 @@ export async function createDataset(
   return res.data;
 }
 
+/** Renames a dataset: a manager or higher of the organization, whoever made it. */
+export async function renameDataset(datasetId: string, name: string): Promise<Dataset> {
+  const res = await api.patch<Dataset>(`/datasets/${datasetId}`, { name });
+  return res.data;
+}
+
 /** Deletes the dataset's video and every annotation on it; the user confirms
  *  with their password. */
 export async function deleteDataset(datasetId: string, password: string): Promise<void> {

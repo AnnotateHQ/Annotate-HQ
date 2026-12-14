@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { useAnnotationStore, annotationMatchesRange, ownTagOnFrame } from './annotationStore';
+import {
+  useAnnotationStore,
+  annotationMatchesRange,
+  ownTagOnFrame,
+  sampledTagStretches,
+} from './annotationStore';
 import { hiddenChangeSummary } from '@/lib/editorMode';
 import { useAuthStore } from '../authStore';
 import type { EditorAnnotation } from './types';
@@ -1382,5 +1387,35 @@ describe('a transient read-only state', () => {
     expect(useAnnotationStore.getState().readOnlyTransient).toBe(false);
     s.setReadOnly(false, undefined, true);
     expect(useAnnotationStore.getState().readOnlyTransient).toBe(false);
+  });
+});
+
+describe('sampledTagStretches', () => {
+  const tagAt = (from: number, to = from): EditorAnnotation =>
+    ann(`t${from}`, {
+      type: 'tag',
+      geometry: [],
+      frameNumber: from,
+      frameStart: to > from ? from : null,
+      frameEnd: to > from ? to : null,
+    });
+
+  it('joins tags on neighbouring sampled frames, up to the next sampled frame', () => {
+    const frames = [40, 0, 10, 20, 30];
+    expect(sampledTagStretches([tagAt(10), tagAt(20), tagAt(40)], frames, 49)).toEqual([
+      [10, 29],
+      [40, 49],
+    ]);
+  });
+
+  it('keeps a tag on no sampled frame as it is', () => {
+    expect(sampledTagStretches([tagAt(0), tagAt(13, 15)], [0, 10, 20], 29)).toEqual([
+      [0, 9],
+      [13, 15],
+    ]);
+  });
+
+  it('ends at the last sampled frame while the length of the video is unknown', () => {
+    expect(sampledTagStretches([tagAt(20)], [0, 10, 20], Infinity)).toEqual([[20, 20]]);
   });
 });

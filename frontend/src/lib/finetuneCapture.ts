@@ -2,6 +2,7 @@ import Hls from 'hls.js';
 import {
   captureFrameAsBase64,
   fetchTrainingExamples,
+  type ClipSource,
   type TrainingPerson,
   type TrainingSampleExamples,
   type TrainingSource,
@@ -156,6 +157,8 @@ export interface VideoFrames {
   fps: number;
   /** frame → (object key → that object's polygons). One object per mask. */
   framesByNumber: Map<number, Map<string, Point[][]>>;
+  /** For a video joined from clips, the videos its clips come from. */
+  clipsFrom?: ClipSource[];
 }
 
 /** One SAMPLE's annotated frames for a label (so training can be scoped to a
@@ -179,6 +182,8 @@ export interface SampleFrames {
   /** The sample's objects are known (keys per frame) but not yet their
    *  outlines, which are fetched when training starts (withOutlines). */
   pending: boolean;
+  /** For a video joined from clips, the videos its clips come from. */
+  clipsFrom?: ClipSource[];
 }
 
 /** One sample's examples as the capture works with them. */
@@ -214,6 +219,7 @@ export function toSampleFrames(s: TrainingSampleExamples, personName?: string): 
     provenance: provenanceTag(s, personName),
     note: s.note,
     pending: !!s.pending,
+    clipsFrom: s.clips_from ?? [],
   };
 }
 
@@ -298,12 +304,18 @@ export async function withOutlines(
 }
 
 /** Groups the chosen samples into one capture job per video (the off-screen
- *  player loads each video once), merging samples that share a dataset. */
+ *  player loads each video once), merging samples that share a dataset. An
+ *  object with the same outlines on the same frame as one of another sample
+ *  of the video is a copy (a sample of clips starts with the annotations of
+ *  the sample it was made from): it is taken once, so that one picture does
+ *  not count twice, or go both to training and to the check. */
 function mergeSamplesToVideos(samples: SampleFrames[]): {
   videos: VideoFrames[];
   totalFrames: number;
 } {
   const byDataset = new Map<string, VideoFrames>();
+  // video -> frame -> outlines -> the sample that gave them
+  const outlines = new Map<string, Map<number, Map<string, string>>>();
   for (const s of samples) {
     let v = byDataset.get(s.datasetId);
     if (!v) {
@@ -312,16 +324,29 @@ function mergeSamplesToVideos(samples: SampleFrames[]): {
         datasetName: s.datasetName,
         fps: s.fps,
         framesByNumber: new Map(),
+        clipsFrom: s.clipsFrom ?? [],
       };
       byDataset.set(s.datasetId, v);
     }
+    let seenHere = outlines.get(s.datasetId);
+    if (!seenHere) outlines.set(s.datasetId, (seenHere = new Map<number, Map<string, string>>()));
     for (const [frame, groups] of s.framesByNumber) {
       let dst = v.framesByNumber.get(frame);
       if (!dst) {
         dst = new Map();
         v.framesByNumber.set(frame, dst);
       }
+      let seen = seenHere.get(frame);
+      if (!seen) seenHere.set(frame, (seen = new Map<string, string>()));
       for (const [key, polys] of groups) {
+        // A pending object has no outlines yet: it is compared once they are
+        // fetched, when the run plans again.
+        if (polys.length) {
+          const shape = JSON.stringify(polys);
+          const from = seen.get(shape);
+          if (from !== undefined && from !== s.sampleId) continue;
+          seen.set(shape, s.sampleId);
+        }
         const arr = dst.get(key) ?? [];
         arr.push(...polys);
         dst.set(key, arr);
@@ -355,6 +380,32 @@ function primaryObject(video: VideoFrames): { key: string; frames: number[] } | 
   return best;
 }
 
+/** For each video, whether another of them holds the same pictures: a video
+ *  joined from clips and the videos its clips come from, or two videos joined
+ *  from clips of one. */
+function samePictures(videos: VideoFrames[]): boolean[] {
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    let r = x;
+    while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+    parent.set(x, r);
+    return r;
+  };
+  for (const v of videos) {
+    for (const c of v.clipsFrom ?? []) {
+      const a = find(v.datasetId);
+      const b = find(c.id);
+      if (a !== b) parent.set(a < b ? b : a, a < b ? a : b);
+    }
+  }
+  const members = new Map<string, number>();
+  for (const v of videos) {
+    const g = find(v.datasetId);
+    members.set(g, (members.get(g) ?? 0) + 1);
+  }
+  return videos.map((v) => members.get(find(v.datasetId))! > 1);
+}
+
 /**
  * Chooses one video to set aside for the base-vs-fine-tuned propagation test.
  *
@@ -364,7 +415,9 @@ function primaryObject(video: VideoFrames): { key: string; frames: number[] } | 
  * eligible video so training keeps the most data, and only when another video
  * remains to train on. Returns null when no clean split exists (for example a
  * single video). The service then falls back to its prompted-only test on its
- * internal split.
+ * internal split. A video with the same pictures as another of them (a video
+ * joined from clips, or one its clips come from) is never set aside: it stays
+ * in training with them.
  */
 export function selectEvalClip(
   videos: VideoFrames[],
@@ -373,7 +426,9 @@ export function selectEvalClip(
   let bestIndex = -1;
   let bestObj: { key: string; frames: number[] } | null = null;
   let bestSize = Infinity;
+  const shared = samePictures(videos);
   for (let i = 0; i < videos.length; i++) {
+    if (shared[i]) continue;
     const video = videos[i]!; // i is within bounds
     const obj = primaryObject(video);
     if (!obj || obj.frames.length < EVAL_CLIP_MIN_FRAMES) continue;

@@ -20,7 +20,7 @@ COPY pyproject.toml constraints.txt ./
 # in the image at runtime, so bring them to a known-good version before using
 # them. Pinned like everything else: "whatever is newest that day" would make
 # two builds of the same commit differ. Raise these when updating constraints.
-RUN pip install --no-cache-dir "pip==26.2.1" "setuptools==84.0.0" \
+RUN pip install --no-cache-dir "pip==26.2.1" "setuptools==84.2.1" \
     && pip install --no-cache-dir . -c constraints.txt
 
 COPY . .

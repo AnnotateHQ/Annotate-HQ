@@ -6,11 +6,11 @@ which ones are used when and where, and writes texts to note what it saw. This
 service gathers, for each sample:
 
 - the events on its timeline, and which objects were drawn during each event
-  (on a video, the tags of one label with no other event between them are one
-  event, joined_events, and on a sample at a reduced frame rate the tags of
-  its kept frames are stretches of the video, kept_events; on a CT scan each
-  slice mark is kept as drawn, since a slice left unmarked between two marks
-  is a slice without the finding);
+  (the tags of one label that touch or overlap are one event, joined_events:
+  a frame without the tag ends it. On a video sample of kept frames (a reduced
+  frame rate, random or evenly spaced frames) each kept frame stands for the
+  video up to the next kept frame, kept_events, so tags on kept frames one
+  after the other are one event);
 - when each object is drawn (its stretches), where on the image, how large,
   and which objects are drawn on the same frames;
 - the texts written on it, with their frames;
@@ -57,7 +57,7 @@ from src.models.dataset import Dataset, MediaKind
 from src.models.label import Label, LabelType
 from src.models.sample import Sample, SampleType
 from src.models.workspace import Workspace
-from src.services import consensus
+from src.services import consensus, sample_clips
 from src.services.agreement_math import AgreementTooLarge, WorkBudget
 from src.services.annotation_space import coordinate_space
 from src.services.final_set_service import build_budget
@@ -251,26 +251,36 @@ def presence(
     return out
 
 
-def object_stretches(shape_frames: dict[int, set[uuid.UUID]]) -> list[tuple[uuid.UUID, int, int]]:
+def object_stretches(
+    shape_frames: dict[int, set[uuid.UUID]], clips: list[tuple[int, int]] | None = None
+) -> list[tuple[uuid.UUID, int, int]]:
     """When each object is drawn: (label, first frame, last frame) stretches.
 
     Only the frames with shapes are known to have been looked at, so a
     stretch joins the frames with shapes that have the label one after the
     other, and ends on a frame with shapes that does not have it. A gap of
     more than twice the usual spacing between frames with shapes also ends it:
-    nothing is known about the frames in that gap."""
+    nothing is known about the frames in that gap.
+
+    In a sample made of ``clips``, a stretch ends with its clip, as an event
+    does (cut_at_clips): the frames between two clips are not in the sample."""
     frames = sorted(shape_frames)
     if not frames:
         return []
     gaps = [b - a for a, b in pairwise(frames)]
     reach = 2 * median(gaps) if gaps else 1
+    starts = sorted(a for a, _ in clips or [])
+
+    def clip_of(frame: int) -> int:
+        return bisect_right(starts, frame)
+
     open_: dict[uuid.UUID, list[int]] = {}
     out: list[tuple[uuid.UUID, int, int]] = []
     for frame in frames:
         here = shape_frames[frame]
         for label in list(open_):
             first, last = open_[label]
-            if label not in here or frame - last > reach:
+            if label not in here or frame - last > reach or clip_of(frame) != clip_of(last):
                 out.append((label, first, last))
                 del open_[label]
         for label in here:
@@ -386,11 +396,12 @@ def size_summary(shares: list[float]) -> dict | None:
 def kept_events(
     spans: list[tuple[uuid.UUID, int, int]], kept: list[int], last: int
 ) -> list[tuple[uuid.UUID, int, int]]:
-    """Events on a sample at a reduced frame rate, as stretches of the video.
+    """Events on a sample of kept frames, as stretches of the video.
 
-    Such a sample keeps one frame in so many, and Events mode tags each kept
-    frame on its own, so a stretch of 200 seconds at 1 fps is 200 tags of one
-    frame each. Each kept frame stands for the video up to the next kept frame
+    Such a sample keeps some frames of the video: one in so many (a reduced
+    frame rate, or evenly spaced frames) or frames picked at random. Events
+    mode tags each kept frame on its own, so a stretch of 200 seconds at 1 fps
+    is 200 tags of one frame each. Each kept frame stands for the video up to the next kept frame
     (the last one, up to ``last``), so a tag lasts until the next kept frame,
     and the tags of one label that follow one another are one event."""
     if not kept:
@@ -415,46 +426,44 @@ def kept_events(
     return out
 
 
-def joined_events(
-    spans: list[tuple[uuid.UUID, int, int]],
-    across_gaps: bool = True,
+def cut_at_clips(
+    spans: list[tuple[uuid.UUID, int, int]], clips: list[tuple[int, int]] | None
 ) -> list[tuple[uuid.UUID, int, int]]:
-    """The tags of one label that follow one another with no other event
-    between them, as one event: from the first tag's start to the last one's
-    end. A video tagged one frame in so many (every 30th frame, say) then has
-    its phases as events, not hundreds of events one frame long.
-
-    Another event between two tags of a label ends the first event: an event
-    of another label that covers any frame of the gap between them. Events of
-    another label on the same frames as the tags, as when two labels run side
-    by side, do not.
-
-    With ``across_gaps`` False (a CT scan, where a slice left unmarked is a
-    slice without the finding), only tags that touch or overlap are joined."""
-    if not spans:
+    """Events of a sample made of clips, each cut at the ends of its clips:
+    the frames between two clips are not part of the sample, so an event
+    does not go on across them. Unchanged for a sample of no clips."""
+    if not clips:
         return spans
-    ordered = sorted(spans, key=lambda s: (s[1], s[2]))
-    starts = [s[1] for s in ordered]
-    # The furthest end of the events starting at or before each one, to find
-    # whether any event covers a gap.
-    reach: list[int] = []
-    for _, _, end in ordered:
-        reach.append(max(end, reach[-1]) if reach else end)
+    return [
+        (label, a, b)
+        for label, first, last in spans
+        for a, b in sample_clips.within_clips(first, last, clips)
+    ]
 
-    def covered(lo: int, hi: int) -> bool:
-        i = bisect_right(starts, hi)
-        return i > 0 and reach[i - 1] >= lo
 
+def joined_parts(ds: Dataset) -> list[tuple[int, int]] | None:
+    """The clips a video joined from clips of other videos is made of, as its
+    own frames; None for any other video. Two clips that follow one another
+    in it come from different places, so an event ends with its clip."""
+    parts = (ds.made_from or {}).get("parts") if isinstance(ds.made_from, dict) else None
+    if not parts:
+        return None
+    return [(int(p["at"]), int(p["at"]) + int(p["frames"]) - 1) for p in parts]
+
+
+def joined_events(spans: list[tuple[uuid.UUID, int, int]]) -> list[tuple[uuid.UUID, int, int]]:
+    """The tags of one label that touch or overlap, as one event: an event
+    goes on from one frame to the next. A frame without the tag between two
+    tags of a label ends the event, whatever else is tagged there, on a video
+    as on a CT scan."""
     by_label: dict[uuid.UUID, list[tuple[int, int]]] = defaultdict(list)
-    for label, first, end in ordered:
+    for label, first, end in sorted(spans, key=lambda s: (s[1], s[2])):
         by_label[label].append((first, end))
     out: list[tuple[uuid.UUID, int, int]] = []
     for label, rows in by_label.items():
         first, end = rows[0]
         for a, b in rows[1:]:
-            # The label's own earlier tags end before the gap, so whatever
-            # covers it is another event.
-            if a <= end + 1 or (across_gaps and not covered(end + 1, a - 1)):
+            if a <= end + 1:
                 end = max(end, b)
                 continue
             out.append((label, first, end))
@@ -465,11 +474,11 @@ def joined_events(
 
 
 def kind_of(sample: Sample) -> dict:
-    """What kind of sample it is, for the page to say: its type, and its clips
-    (a sample of clips) or how many frames it keeps and at what rate (a
-    sampled sample)."""
+    """What kind of sample it is, for the page to say: its type, its clips (a
+    sample of clips, also one at a reduced rate), and how many frames it keeps
+    and at what rate (a sampled sample)."""
     meta = sample.keyframes if isinstance(sample.keyframes, dict) else {}
-    clips = meta.get("clips") if sample.sample_type == SampleType.clips else None
+    clips = meta.get("clips")
     frames = meta.get("frames")
     fps = meta.get("fps")
     return {
@@ -702,14 +711,18 @@ async def workspace_insights(
                         front.update(cells(box[0], box[2], sw, GRID_COLUMNS))
                         side.update(cells(box[1], box[3], sh, GRID_COLUMNS))
         spans.sort(key=lambda s: (s[1], s[2]))
-        if sample.sample_type == SampleType.reduced_fps:
+        # A sample of kept frames: a reduced frame rate, or random or evenly
+        # spaced frames of a video (on a scan, slice marks are kept as drawn).
+        if sample.sample_type == SampleType.reduced_fps or (
+            sample.sample_type == SampleType.keyframes and ds.media_kind != MediaKind.ct
+        ):
             meta = sample.keyframes if isinstance(sample.keyframes, dict) else {}
             kept = meta.get("frames")
             if isinstance(kept, list):
                 spans = kept_events(spans, sorted(int(f) for f in kept), last)
-        # On a scan, a slice left unmarked between two marks is a slice
-        # without the finding: only marks that touch are joined.
-        spans = joined_events(spans, across_gaps=ds.media_kind != MediaKind.ct)
+        spans = joined_events(spans)
+        clips = sample_clips.clips_of(sample) or joined_parts(ds)
+        spans = cut_at_clips(spans, clips)
         texts.sort(key=lambda t: (t[1], t[2]))
         for (_, label), n in per_frame.items():
             st = shape_totals[label]
@@ -762,7 +775,7 @@ async def workspace_insights(
                 "objects": sum(per_frame.values()),
                 "object_stretches": [
                     {"label_id": str(label), "start": start, "end": end}
-                    for label, start, end in object_stretches(shape_frames)
+                    for label, start, end in object_stretches(shape_frames, clips)
                 ],
                 "texts": [
                     {"label_id": str(label), "start": start, "end": end, "text": text}

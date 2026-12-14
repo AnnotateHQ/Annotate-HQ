@@ -60,8 +60,8 @@ work is in [`services/media_service.py`](../backend/src/services/media_service.p
   the right is written to the server's disk.
 - The body must be a multipart form. Any other body gets `415`.
 - `UploadFields` in [`schemas/media.py`](../backend/src/schemas/media.py) checks the form
-  fields: `stream_quality`, and `target_fps` from 1 to 240. A wrong value gets a `422` that names
-  the field, as on `/reprocess`.
+  fields: `stream_quality`, `target_fps` from 1 to 240, and `keep_sound` (true by default). A
+  wrong value gets a `422` that names the field, as on `/reprocess`.
 
 ### Receiving the file
 
@@ -147,13 +147,48 @@ is frame k of the file, and annotations and exports use these frame numbers.
 
 - The pictures are placed one after another at one constant rate, whatever their own timestamps
   say (`rung_build`: `setpts=N/(rate*TB)`, then `fps`).
-- The streams have **no sound**. The editor's player is always muted. An AAC audio track starts
-  about 21 ms before the pictures, so with sound every video would show each picture one frame
-  late.
+- The streams have **no sound**. An AAC audio track starts about 21 ms before the pictures, so
+  inside the streams the sound would show each picture one frame late. The sound is a file of its
+  own instead, described below.
 - When a lower frame rate is chosen at upload, each output frame takes the last picture shown at
-  its time. The editor plays such a video at its source's rate, one frame after another, as it
-  plays a sample at a reduced frame rate: a 1 fps video of a 30 fps source shows 30 of its frames
-  per second (`stepRate` in `playbackStore.ts`).
+  its time. The editor plays such a video as any other, in real time: a 1 fps video shows one
+  picture a second, with its sound.
+
+### Sound
+
+The upload form has a **Keep the sound** box, ticked by default (`keep_sound`, stored on the
+dataset). When it is ticked and the file has sound, the worker writes the first sound track to
+`hls/<dataset>/sound.m4a` (`extract_sound` in `media_service.py`, called by `make_sound` in
+`video_pipeline.py`):
+
+- The sound is cut so that its time 0 is the first picture kept in the streams, and it lasts as
+  long as the video. A file whose sound starts after its pictures keeps that delay.
+- The pictures in the streams are placed at one constant rate. Where a picture of the file is
+  away from its place at that rate (a variable rate, a picture left out or shown late), the sound
+  is moved with it: `sound_steps` lists the times where the sound must shift, by more than
+  `SOUND_STEP` (22.5 ms), to stay with the pictures, and `extract_sound` shifts it there
+  (`asetpts` and `aresample`). So the sound stays within 45 ms of its picture
+  (`SOUND_DRIFT_LIMIT`, the broadcast limit for sound ahead of pictures). A file whose timing
+  changes more than `MAX_SOUND_STEPS` (5,000) times keeps no sound, and the dataset's warning says
+  why.
+- A video brought down to a lower frame rate keeps its sound too, on the video's own times. There
+  is no sound for a CT scan, or when the box was unticked. The uploaded file itself is kept as it
+  was, sound included.
+- `has_sound` on the dataset says whether `sound.m4a` exists. Every processing run sets it again,
+  and a new upload removes the old sound with the old streams.
+- A dataset of joined clips has the sound of each clip, and silence for a clip whose video has
+  none (`joined_sound` in `clip_join.py`).
+
+The editor fetches the sound once from `GET /api/media/{dataset_id}/sound` (members only, like
+the streams) and plays it in a hidden audio element that follows the video: it plays, pauses,
+moves and changes speed with the pictures (`VideoPlayer.tsx`). While playing, a sound more than
+20 ms away from the pictures plays up to 10% faster or slower until it is back, with its pitch
+kept; more than 0.25 s away it jumps to them. A browser starts a sound about 70 ms late, which
+this removes within half a second. Safari lets a sound start only from a click or a key, so the
+first click or key in the page starts the sound and stops it at once. On a sample at a reduced
+frame rate the video element stays paused between kept frames, so the sound follows the playback's
+own clock instead, checked every 250 ms with the same rules. The player bar has a mute button and a
+volume slider; the browser remembers both.
 
 ### The HLS ladder
 
@@ -338,11 +373,14 @@ The editor is also read-only in these cases, matching the server's review lock d
 - All drawing happens in the browser, in `annotationStore`
   ([`stores/editor/annotationStore.ts`](../frontend/src/stores/editor/annotationStore.ts)).
   Shapes are not saved stroke by stroke.
-- Saving is explicit. Press `Ctrl+S` or the save button
+- Press `Ctrl+S` or the save button to save
   ([`pages/editor/hooks/useAnnotationSave.ts`](../frontend/src/pages/editor/hooks/useAnnotationSave.ts)).
-  There is no timed autosave. The editor saves unsaved edits first before a status change
-  (described in [D](#d-reviewing--the-status-workflow)), a final set build, a training run and a
-  server run (Track, Detect, Segment, a long Propagate).
+  Unsaved edits are also saved two minutes after the first of them, with the same save
+  ([`pages/editor/hooks/useAutosave.ts`](../frontend/src/pages/editor/hooks/useAutosave.ts)): it
+  waits while a shape is being drawn or dragged and until two seconds pass with no edit, and a
+  save that fails is tried again two minutes later. The editor saves unsaved edits first before a
+  status change (described in [D](#d-reviewing--the-status-workflow)), a final set build, a
+  training run and a server run (Track, Detect, Segment, a long Propagate).
 
 #### What a save sends
 
@@ -915,10 +953,21 @@ A CT sample's shapes are exported on the scan file's own grid when its slices ar
 `frame_number` is the file's slice, and x and y are its voxels, as in the 3D mask. Otherwise the
 shapes are exported on the slices as the editor shows them. The file's notes say which.
 
+A video joined from clips of other videos has `info.clips_from`: each part of the video, as
+`frame_start` to `frame_end`, with the video it comes from and that video's frames
+(`video_frame_start` to `video_frame_end`).
+
 ### Reading an export back
 
 `lib/cocoImport.ts` reads the format back in, including files without `annotation_type`. For
 those files, an event's kind is read from its category's `supercategory`.
+
+On a sample of sampled frames, such as one at 1 fps, an event is one tag on each frame it is seen
+on, and each stands for the video up to the next sampled frame (the file says so, and lists the
+frames in `info.sample.frames`). Loaded into a sample with other frames, those tags become the
+stretches they stand for: one tag over each stretch in a sample of every frame, so a five-minute
+event tagged at 1 fps is one event and not 300 tags of one frame. The editor says how many tags
+became how many.
 
 The editor refuses a file, and loads nothing, when its frames or coordinates are not those of the
 open video or scan: its pictures are another size, its `info.video` gives another frame rate or

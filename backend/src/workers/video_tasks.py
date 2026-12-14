@@ -7,7 +7,7 @@ from sqlalchemy import select, text
 
 from src.config import settings
 from src.models.dataset import Dataset, VideoStatus
-from src.services import media_words, stored_upload
+from src.services import clip_join, media_words, stored_upload
 from src.services.scan_service import scan_kind_of
 from src.services.video_pipeline import generate_thumbnail, process_video
 from src.workers.celery_app import celery_app
@@ -63,6 +63,28 @@ def process_video_task(
     except Exception:
         logger.exception("process_video_task failed for dataset %s", dataset_id)
         _mark_dataset_failed(dataset_id, NOT_STARTED, run_id)
+
+
+@celery_app.task(name="annotatehq.join_clips")
+def join_clips_task(dataset_id: str, run_id: str) -> None:
+    """Joins the clips of a dataset made from clips of other videos, then
+    processes the video made (clip_join.run_join)."""
+    try:
+        asyncio.run(_run_join(dataset_id, run_id))
+    except Exception:
+        logger.exception("join_clips_task failed for dataset %s", dataset_id)
+        _mark_dataset_failed(dataset_id, NOT_STARTED, run_id)
+
+
+async def _run_join(dataset_id: str, run_id: str) -> None:
+    """clip_join.run_join in this task's event loop, the engine disposed of
+    after it, as in _run_pipeline."""
+    from src.db.engine import engine
+
+    try:
+        await clip_join.run_join(dataset_id, run_id)
+    finally:
+        await engine.dispose()
 
 
 @celery_app.task(name="annotatehq.make_thumbnail")

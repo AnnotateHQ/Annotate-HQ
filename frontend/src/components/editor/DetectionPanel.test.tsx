@@ -177,12 +177,10 @@ describe('DetectionPanel', () => {
     expect(screen.queryByText(/close this page/)).toBeNull();
   });
 
-  it('says how to get a detector when the workspace has none', async () => {
+  it('says there is no detector when the workspace has none', async () => {
     list.mockResolvedValue([]);
     show();
-    expect(
-      await screen.findByText('No detector yet. A manager can train one in Fine-tune.'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('No detector yet.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Detect on/ })).toBeNull();
     expect(list).toHaveBeenCalledWith('ws1');
   });

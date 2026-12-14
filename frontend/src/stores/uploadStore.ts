@@ -1,12 +1,15 @@
 import { create } from 'zustand';
 import { uploadVideo, type StreamQuality } from '@/api/media';
-import { extractErrorMessage } from '@/lib/apiErrors';
+import { extractErrorMessage, httpStatus } from '@/lib/apiErrors';
 
 /** A video this browser tab is still sending to the server. */
 export interface UploadInFlight {
   fileName: string;
   /** Share of the file sent so far, 0..100. */
   progress: number;
+  /** Refused for now because of too many uploads in the last minute: sent
+   *  again once the wait the server gave is over. */
+  waiting?: boolean;
 }
 
 /** An upload that ended: the server has the whole file. */
@@ -28,6 +31,13 @@ interface UploadState {
    *  signing in again, and the dataset's panel shows the interruption until the
    *  next upload attempt there. */
   interrupted: Record<string, string>;
+  /** Files waiting for their turn to upload, by dataset id (see lib/uploadBatch):
+   *  several files picked at once upload one after the other. */
+  queued: Record<string, { fileName: string }>;
+  enqueue: (datasetId: string, fileName: string) => void;
+  /** Takes a dataset off the waiting list, when its turn comes or when its
+   *  upload is cancelled before it starts. */
+  unqueue: (datasetId: string) => void;
   /** Sends a video to a dataset. Resolves once the server has the whole file
    *  and has started processing it; otherwise records the reason and throws. */
   send: (
@@ -35,16 +45,19 @@ interface UploadState {
     file: File,
     quality: StreamQuality,
     fps: number | null,
+    /** Keep the video's sound; true when left out. */
+    keepSound?: boolean,
   ) => Promise<void>;
   clearFailure: (datasetId: string) => void;
   clearInterrupted: (datasetId: string) => void;
   clearEnded: (datasetId: string) => void;
   /** Stops the upload to one dataset at the user's request. Nothing of the
    *  file is kept: the server discards what it had received, and the dataset
-   *  stays pending. `send` then throws UploadStopped. */
+   *  stays pending. `send` then throws UploadStopped. A file still waiting for
+   *  its turn is taken off the waiting list. */
   cancel: (datasetId: string) => void;
-  /** Stops every upload this tab is sending (sessionEffects.ts calls it when
-   *  the session ends). */
+  /** Stops every upload this tab is sending, and empties the waiting list
+   *  (sessionEffects.ts calls it when the session ends). */
   stopAll: () => void;
 }
 
@@ -60,6 +73,34 @@ export class UploadStopped extends Error {
 
 // Kept outside the store state, because nothing renders from them.
 const controllers = new Map<string, AbortController>();
+
+/** How many times a refused upload is sent again before it fails. */
+const UPLOAD_TRIES = 10;
+
+/** How long to wait before sending an upload the server refused for too
+ *  many in the last minute (429): its Retry-After, else a minute. Null for
+ *  any other failure. */
+function refusedFor(err: unknown): number | null {
+  if (httpStatus(err) !== 429) return null;
+  const header = (err as { response?: { headers?: Record<string, unknown> } }).response?.headers?.[
+    'retry-after'
+  ];
+  const seconds = Number(header);
+  return (Number.isFinite(seconds) && seconds > 0 ? seconds : 60) * 1000;
+}
+
+/** Waits `ms`, or less when `signal` stops the upload. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    signal.addEventListener('abort', done);
+  });
+}
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
@@ -81,7 +122,11 @@ export const useUploadStore = create<UploadState>()((set) => ({
   ended: {},
   failed: {},
   interrupted: {},
-  send: async (datasetId, file, quality, fps) => {
+  queued: {},
+  enqueue: (datasetId, fileName) =>
+    set((s) => ({ queued: { ...s.queued, [datasetId]: { fileName } } })),
+  unqueue: (datasetId) => set((s) => ({ queued: without(s.queued, datasetId) })),
+  send: async (datasetId, file, quality, fps, keepSound = true) => {
     const controller = new AbortController();
     controllers.set(datasetId, controller);
     set((s) => ({
@@ -90,8 +135,8 @@ export const useUploadStore = create<UploadState>()((set) => ({
       failed: without(s.failed, datasetId),
       interrupted: without(s.interrupted, datasetId),
     }));
-    try {
-      await uploadVideo(
+    const sendOnce = () =>
+      uploadVideo(
         datasetId,
         file,
         quality,
@@ -110,7 +155,36 @@ export const useUploadStore = create<UploadState>()((set) => ({
           ),
         fps,
         controller.signal,
+        keepSound,
       );
+    const waiting = (on: boolean) =>
+      set((s) =>
+        s.sending[datasetId]
+          ? {
+              sending: {
+                ...s.sending,
+                [datasetId]: { ...s.sending[datasetId], progress: 0, waiting: on },
+              },
+            }
+          : {},
+      );
+    try {
+      // Refused for too many uploads in the last minute: wait as long as the
+      // server says, then send the file again. A folder of files on a fast
+      // network can meet the limit; nothing is wrong with the file.
+      for (let tries = 1; ; tries++) {
+        try {
+          await sendOnce();
+          break;
+        } catch (err) {
+          const wait = refusedFor(err);
+          if (wait == null || tries >= UPLOAD_TRIES || controller.signal.aborted) throw err;
+          waiting(true);
+          await pause(wait, controller.signal);
+          if (controller.signal.aborted) throw err;
+          waiting(false);
+        }
+      }
       set((s) => ({
         sending: without(s.sending, datasetId),
         ended: {
@@ -136,10 +210,13 @@ export const useUploadStore = create<UploadState>()((set) => ({
   clearFailure: (datasetId) => set((s) => ({ failed: without(s.failed, datasetId) })),
   clearInterrupted: (datasetId) => set((s) => ({ interrupted: without(s.interrupted, datasetId) })),
   clearEnded: (datasetId) => set((s) => ({ ended: without(s.ended, datasetId) })),
-  cancel: (datasetId) => controllers.get(datasetId)?.abort(),
+  cancel: (datasetId) => {
+    set((s) => (s.queued[datasetId] ? { queued: without(s.queued, datasetId) } : {}));
+    controllers.get(datasetId)?.abort();
+  },
   stopAll: () => {
     for (const c of controllers.values()) c.abort();
-    set({ failed: {} });
+    set({ failed: {}, queued: {} });
   },
 }));
 
@@ -169,7 +246,7 @@ function askBeforeLeaving(e: BeforeUnloadEvent) {
 }
 let guarding = false;
 useUploadStore.subscribe((s) => {
-  const busy = Object.keys(s.sending).length > 0;
+  const busy = Object.keys(s.sending).length > 0 || Object.keys(s.queued).length > 0;
   if (busy && !guarding) window.addEventListener('beforeunload', askBeforeLeaving);
   if (!busy && guarding) window.removeEventListener('beforeunload', askBeforeLeaving);
   guarding = busy;

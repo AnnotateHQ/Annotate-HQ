@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Filter, Check } from 'lucide-react';
+import { Filter, Check, Volume2, VolumeX } from 'lucide-react';
 import { usePlaybackStore, useEditorUIStore } from '../../stores/editor';
 import FrameTimeline from './FrameTimeline';
 import { clipNumber } from '@/lib/sampleClips';
@@ -24,8 +24,15 @@ export default function EditorPlayerBar({ labels }: Props) {
   const rangeEnd = usePlaybackStore((s) => s.rangeEnd);
   const sampledNav = usePlaybackStore((s) => (s.keyframes?.length ?? 0) > 0 && !s.keptOnly);
   const clips = usePlaybackStore((s) => s.clips);
+  const clipSources = usePlaybackStore((s) => s.clipSources);
   const playbackSpeed = usePlaybackStore((s) => s.playbackSpeed);
   const setPlaybackSpeed = usePlaybackStore((s) => s.setPlaybackSpeed);
+  const soundAvailable = usePlaybackStore((s) => s.soundAvailable);
+  const noSound = usePlaybackStore((s) => s.noSound);
+  const soundMuted = usePlaybackStore((s) => s.soundMuted);
+  const setSoundMuted = usePlaybackStore((s) => s.setSoundMuted);
+  const soundVolume = usePlaybackStore((s) => s.soundVolume);
+  const setSoundVolume = usePlaybackStore((s) => s.setSoundVolume);
 
   const workspaceMode = useEditorUIStore((s) => s.workspaceMode);
   const timelineFilterMode = useEditorUIStore((s) => s.timelineFilterMode);
@@ -133,16 +140,37 @@ export default function EditorPlayerBar({ labels }: Props) {
                 ({naming.span(rangeStart, frameCounterMax)})
               </span>
             )}
-            {clips && (
-              <span
-                data-testid="clip-counter"
-                className="text-xs font-medium text-gray-800 dark:text-gray-100"
-              >
-                {naming.thing === 'scan' ? 'Range' : 'Clip'}{' '}
-                {clipNumber(clips, currentFrame).toLocaleString()} of{' '}
-                {clips.length.toLocaleString()}
-              </span>
-            )}
+            {clips &&
+              (() => {
+                const k = clipNumber(clips, currentFrame);
+                // On a video joined from clips of other videos: the video this
+                // clip comes from.
+                const from = clipSources?.[k - 1];
+                return (
+                  <span
+                    data-testid="clip-counter"
+                    className="flex min-w-0 text-xs font-medium text-gray-800 dark:text-gray-100"
+                    title={
+                      from
+                        ? `From ${from.name}, ${naming.word}s ${naming.show(from.first)} to ${naming.show(from.last)}`
+                        : undefined
+                    }
+                  >
+                    <span className="whitespace-nowrap">
+                      {naming.thing === 'scan' ? 'Range' : 'Clip'} {k.toLocaleString()} of{' '}
+                      {clips.length.toLocaleString()}
+                    </span>
+                    {from && (
+                      <span
+                        data-testid="clip-source"
+                        className="ml-1 hidden max-w-[14rem] truncate font-normal sm:inline"
+                      >
+                        · {from.name}
+                      </span>
+                    )}
+                  </span>
+                );
+              })()}
           </div>
 
           {/* Timeline filter */}
@@ -302,6 +330,52 @@ export default function EditorPlayerBar({ labels }: Props) {
 
           <div className="flex-1" />
 
+          {/* Sound, when the video has some: mute and volume. */}
+          {soundAvailable && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSoundMuted(!soundMuted)}
+                aria-pressed={soundMuted}
+                aria-label="Mute"
+                title={soundMuted ? 'Unmute' : 'Mute'}
+                className="p-0.5 rounded text-gray-900 dark:text-gray-100 hover:bg-gray-200 dark:hover:bg-gray-700"
+              >
+                {soundMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={soundMuted ? 0 : soundVolume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setSoundVolume(v);
+                  if (soundMuted && v > 0) setSoundMuted(false);
+                }}
+                // Let go of the focus after a drag, so Space and the other
+                // shortcuts work again at once (the editor leaves keys to a
+                // focused field).
+                onPointerUp={(e) => e.currentTarget.blur()}
+                aria-label="Volume"
+                title="Volume"
+                className="w-16 accent-slate-600 dark:accent-slate-300"
+              />
+            </div>
+          )}
+
+          {/* No sound: said, with the reason on hover, so it is not taken for a fault. */}
+          {!soundAvailable && noSound && (
+            <span
+              className="flex items-center gap-1 text-[0.6875rem] text-gray-500 dark:text-gray-400 whitespace-nowrap"
+              title={noSound}
+            >
+              <VolumeX size={16} aria-hidden />
+              No sound
+            </span>
+          )}
+
           {/* Speed control */}
           <div className="flex items-center gap-1.5">
             <label
@@ -349,6 +423,15 @@ export default function EditorPlayerBar({ labels }: Props) {
                         : null
             }
             allLabels={labels}
+            emptyText={
+              timelineFilterMode === 'shapes'
+                ? 'No shapes defined in the workspace'
+                : timelineFilterMode === 'events'
+                  ? `No ${words.many} defined in the workspace`
+                  : timelineFilterMode === 'text'
+                    ? 'No text labels defined in the workspace'
+                    : undefined
+            }
           />
         </div>
       </div>

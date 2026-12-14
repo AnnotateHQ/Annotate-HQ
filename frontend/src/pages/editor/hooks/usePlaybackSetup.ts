@@ -1,13 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Dataset, Sample } from '@/types';
+import { joinedParts } from '@/lib/sampleClips';
 import { useEditorUIStore, usePlaybackStore } from '@/stores/editor';
-
-/** The rate a video reduced at upload plays at: its source's, when that is
- *  higher than the rate of its frames (see stepRate in playbackStore). */
-export function stepRateOf(dataset: Pick<Dataset, 'fps' | 'source_fps'>): number | null {
-  const { fps, source_fps: source } = dataset;
-  return fps && source && source > fps + 0.01 ? source : null;
-}
 
 interface PlaybackOptions {
   sample: Sample | undefined;
@@ -34,7 +28,6 @@ export function usePlaybackSetup({
     const playback = usePlaybackStore.getState();
     playback.setTotalFrames(dataset.frame_count || 0);
     playback.setFps(dataset.fps || 30);
-    playback.setStepRate(stepRateOf(dataset));
     playback.setDatasetId(dataset.id);
   }, [dataset]);
 
@@ -43,6 +36,7 @@ export function usePlaybackSetup({
   // frame rate) allow stepping only between those frames, and a full video
   // allows every frame. This runs before the position is restored below, so
   // the restored frame is clamped into the allowed frames.
+  const madeFrom = dataset?.made_from;
   useEffect(() => {
     if (!sample) return;
     const playback = usePlaybackStore.getState();
@@ -53,13 +47,22 @@ export function usePlaybackSetup({
         : null;
     playback.setKeyframes(frames && frames.length ? frames : null);
     playback.setKeptOnly(reduced && !!frames?.length);
-    playback.setClips(sample.sample_type === 'clips' ? (sample.keyframes?.clips ?? null) : null);
-    if (sample.sample_type === 'frame_range' || sample.sample_type === 'clips') {
+    // The whole video of clips joined from other videos shows its clips too:
+    // where each starts, and which video it comes from; so does its sample of
+    // sampled frames (such as 1 fps), and a sample of clips at a reduced rate.
+    const ownClips = sample.keyframes?.clips ?? null;
+    const parts =
+      sample.sample_type === 'full_video' || frames?.length ? joinedParts(madeFrom) : null;
+    playback.setClips(
+      sample.sample_type === 'clips' || ownClips ? ownClips : (parts?.clips ?? null),
+    );
+    playback.setClipSources(parts?.sources ?? null);
+    if (sample.sample_type === 'frame_range' || sample.sample_type === 'clips' || ownClips) {
       playback.setFrameRange(sample.start_frame ?? 0, sample.end_frame ?? null);
     } else {
       playback.setFrameRange(0, null);
     }
-  }, [sample]);
+  }, [sample, madeFrom]);
 
   // While a propagation is being reviewed, its "to review" range on the
   // timeline shrinks as the user steps forward through it. This subscribes to

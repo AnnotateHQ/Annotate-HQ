@@ -11,13 +11,19 @@ import { clipsSummary, framesInClips } from './sampleClips';
 import { formatFps } from './streamQuality';
 
 /** What kind of sample it is, in the words of the dataset page: "3 clips, 1,250
- *  frames", "Sampled, 1 fps", "Frames 100 to 900", "Full video". */
+ *  frames", "Sampled, 1 fps", "2 clips, 90 frames · Sampled, 1 fps", "Frames 100
+ *  to 900", "Full video". */
 export function sampleKindText(s: InsightSample, scan: boolean): string {
-  if (s.kind === 'clips' && s.clips) return clipsSummary(s.clips, scan);
-  if (s.kind === 'keyframes' || s.kind === 'reduced_fps') {
-    if (s.kept_fps != null && !scan) return `Sampled, ${formatFps(s.kept_fps)} fps`;
-    return `Sampled, ${formatNumber(s.kept_frames ?? 0)} ${scan ? 'slices' : 'frames'}`;
+  const sampled = (): string =>
+    s.kept_fps != null && !scan
+      ? `Sampled, ${formatFps(s.kept_fps)} fps`
+      : `Sampled, ${formatNumber(s.kept_frames ?? 0)} ${scan ? 'slices' : 'frames'}`;
+  const isSampled = s.kind === 'keyframes' || s.kind === 'reduced_fps';
+  if (s.clips) {
+    const summary = clipsSummary(s.clips, scan);
+    return isSampled ? `${summary} · ${sampled()}` : summary;
   }
+  if (isSampled) return sampled();
   if (s.kind === 'frame_range') {
     return scan ? `Slices ${s.start + 1} to ${s.end + 1}` : `Frames ${s.start} to ${s.end}`;
   }
@@ -26,7 +32,7 @@ export function sampleKindText(s: InsightSample, scan: boolean): string {
 
 /** The frames a sample covers: its clips' frames for a sample of clips, else its range. */
 export function sampleFrames(s: InsightSample): number {
-  return s.kind === 'clips' && s.clips ? framesInClips(s.clips) : s.end - s.start + 1;
+  return s.clips ? framesInClips(s.clips) : s.end - s.start + 1;
 }
 
 export interface DurationStats {

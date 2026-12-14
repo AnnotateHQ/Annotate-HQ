@@ -65,6 +65,29 @@ export interface Workspace {
   created_at: string;
 }
 
+/** One clip of a video made of clips: its video and frames there, and its first
+ *  frame and number of frames in the video made. */
+interface MadeFromPart {
+  dataset_id: string;
+  dataset_name: string;
+  first: number;
+  last: number;
+  at: number;
+  frames: number;
+  /** One frame in this many of the clip is in the video made; absent for every frame. */
+  step?: number;
+  /** The samples of the video the clip comes from (recorded since December 2026). */
+  samples?: { id: string; name: string }[];
+}
+
+export interface MadeFrom {
+  event: string;
+  fps: number;
+  width: number;
+  height: number;
+  parts: MadeFromPart[];
+}
+
 export interface Dataset {
   id: string;
   workspace_id: string;
@@ -95,6 +118,10 @@ export interface Dataset {
   source_fps: number | null;
   /** The rate the user asked for, null when keeping the source rate. */
   target_fps: number | null;
+  /** Whether the video has sound, played in the editor beside the pictures. */
+  has_sound: boolean;
+  /** The sound was to be kept, as chosen at upload. */
+  keep_sound: boolean;
   /** An identifier of the stored upload: new for every upload, unchanged when
    *  the streaming quality changes. Set only in the single-dataset response;
    *  null in lists. */
@@ -110,6 +137,9 @@ export interface Dataset {
    *  to choose from; while the chosen series is being read, its id. See
    *  lib/scanSeries. */
   scan_meta?: ScanMeta | ScanSeriesChoice | { series_uid: string } | null;
+  /** A video made of clips of other videos of the workspace: each clip, where it
+   *  comes from and where it is in this video. */
+  made_from?: MadeFrom | null;
   created_at: string;
 }
 

@@ -66,13 +66,17 @@ function applySessionChange(state: AuthState, previous: AuthState): void {
   }
 
   if (previous.status === 'authenticated' && state.status !== 'authenticated') {
-    // Stop the uploads this session started: they must not continue under the
-    // next user to sign in. When the page is kept for the same user, the names
+    // Stop the uploads this session started, and those waiting for their turn:
+    // they must not continue under the next user to sign in. When the page is kept for the same user, the names
     // of the interrupted uploads are remembered, so that the user can be told
     // after signing back in.
+    const { sending, queued } = useUploadStore.getState();
     const cut = state.lostUser
       ? Object.fromEntries(
-          Object.entries(useUploadStore.getState().sending).map(([id, u]) => [id, u.fileName]),
+          [...Object.entries(sending), ...Object.entries(queued)].map(([id, u]) => [
+            id,
+            u.fileName,
+          ]),
         )
       : {};
     useUploadStore.getState().stopAll();

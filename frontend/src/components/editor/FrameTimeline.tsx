@@ -77,11 +77,18 @@ interface LabelFrameData {
 }
 
 interface FrameTimelineProps {
+  /** The labels to show a row for; null shows every label. */
   visibleLabelIds?: Set<string> | null;
   allLabels?: { id: string; name: string; color: string }[];
+  /** Written on the track when no label is shown (none of the kind chosen exists). */
+  emptyText?: string;
 }
 
-export default function FrameTimeline({ visibleLabelIds, allLabels = [] }: FrameTimelineProps) {
+export default function FrameTimeline({
+  visibleLabelIds,
+  allLabels = [],
+  emptyText,
+}: FrameTimelineProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // What the pointer held down is doing: setting the end of a range being set
@@ -292,7 +299,7 @@ export default function FrameTimeline({ visibleLabelIds, allLabels = [] }: Frame
 
   // Filter visible labels
   const visibleLabels = useMemo(() => {
-    if (!visibleLabelIds || visibleLabelIds.size === 0) return labelFrameData;
+    if (!visibleLabelIds) return labelFrameData;
     return labelFrameData.filter((l) => visibleLabelIds.has(l.labelId));
   }, [labelFrameData, visibleLabelIds]);
 
@@ -439,6 +446,11 @@ export default function FrameTimeline({ visibleLabelIds, allLabels = [] }: Frame
 
       ctx.fillStyle = colors.track;
       ctx.fillRect(LABEL_WIDTH, inset(2), timelineWidth, ROW_HEIGHT - inset(4));
+      if (emptyText) {
+        ctx.fillStyle = colors.hint;
+        ctx.textAlign = 'center';
+        ctx.fillText(emptyText, LABEL_WIDTH + timelineWidth / 2, ROW_HEIGHT / 2);
+      }
 
       drawClipEdges();
       drawKeyframeMarks();
@@ -579,6 +591,7 @@ export default function FrameTimeline({ visibleLabelIds, allLabels = [] }: Frame
       }
     }
   }, [
+    emptyText,
     containerWidth,
     uiScale,
     LABEL_WIDTH,

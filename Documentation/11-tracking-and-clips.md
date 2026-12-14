@@ -239,8 +239,10 @@ refusal reads "Your Track run is going: shapes cannot be used until it ends. Eve
 used."
 
 Someone else's run does not lock your shapes, because a run reads and writes only the layer of the
-person who started it. The panel says when others are tracking the sample: "Someone else is
-tracking this sample."
+person who started it. To the people who see every annotator's work on the sample (its reviewers,
+and managers who are not annotating it), the panel says when others are tracking it: "Someone else
+is tracking this sample." An annotator is not told of other annotators' runs, as they do not see
+their work.
 
 ### Review the tracked shapes
 
@@ -492,10 +494,11 @@ In the editor, only the kept frames exist:
 
 - **Q** and **E** move from one kept frame to the next. A click on the timeline, or a typed frame
   number, lands on the nearest one. **A** and **D** move from annotation to annotation.
-- **Play** shows them one after another at the video's own rate, as a video made of only those
-  frames would play. At normal speed, a 1 fps sample of a 30 fps video shows 30 of them per
-  second, so seven minutes of video pass in 14 seconds. Speed slows it down: at 0.25x it shows 7.5
-  per second. Each picture is waited for, so none is skipped.
+- **Play** runs in real time, with the video's sound: each kept frame stays on screen for as long
+  as it stands for in the video, up to the next kept frame. At normal speed a 1 fps sample shows
+  one picture a second, so seven minutes of video take seven minutes; at 4x they take 1 minute 45.
+  A picture slow to come is waited for up to 2 seconds, while the time goes on, and the kept frame
+  due then is shown next.
 - The timeline shows them side by side.
 - **Track** goes through them one after another, as through a video at that rate. Detection looks
   only at them.
@@ -538,10 +541,78 @@ video.
   video, in exports too. Exports also list the clips (`clips` under `sample`).
 - Shapes, events, propagation, tracking and review work on it as on any sample. An event tagged
   across two clips becomes one tag in each. Propagation stays inside the clip it starts in.
-- It starts with no annotations, and the tags on the original sample stay where they are. Its
-  frames are fixed. To change them, tag again and create another sample.
+- It starts with a copy of the original sample's annotations inside its clips: everyone's, each
+  keeping its author, and the final set if it has one. Your unsaved changes are saved first. A
+  copied final set is built, and nobody is in charge of it until a reviewer takes it over in the
+  Final tab. The original sample keeps its own annotations. Its frames are fixed. To change them,
+  tag again and create another sample.
 - The stretches come from the tags as they show on the timeline, including the final set's tags.
   To leave a person's tags out, hide their layer first.
+- A manager who sees every layer of the sample chooses instead whose tags make the clips, with
+  **Tags from**, as on the workspace page (below), for this sample only: by default its final
+  set, else what the rule would build, else their own. When the choice gives no clips, the
+  dialog says why. Unsaved changes are saved when the dialog opens.
+
+### Several videos at once
+
+On the workspace page, **Workspace actions** > **Create clips** (**Samples from slice marks** in
+a CT scans workspace) makes a clips sample in each video at once, for one event.
+
+- **Tags from** chooses whose tags count, with the same choices as **Train on** for a fine-tune:
+  by default the final set, else the final set the rule would build, else your own; or the final
+  set only, every annotator's tags, your own, or one person's.
+- **Samples** lists every sample with tags of that event, each with its frame rate
+  (30 fps for every frame of a 30 fps video, 1 fps for a sample at 1 fps) and its clips. Nothing
+  is ticked at first; **All videos** ticks one sample of each video. Each video gets one clips
+  sample made from the tags of its ticked samples, with their annotations inside the clips, as
+  above. A video with no sample ticked is left out.
+  A sample whose tags give no clips in the chosen layer (two annotators whose tags do not
+  overlap, under the intersection rule) is listed greyed, with "no clips" and why on hover.
+- Several samples of one video can be ticked. The dialog then says that the annotations of each
+  are copied: two samples with the same shapes give each shape twice, except an annotation
+  copied from one into the other (a sample and a sample of clips made from it), which is copied
+  once.
+- The ticked samples of one video are at the same frame rate, since they go into one sample:
+  with one ticked, the video's samples at another rate are greyed. Two videos need not match,
+  each gets its own sample at the rate of its ticked samples. Joined into one new dataset, every
+  ticked sample is at the same frame rate (below).
+- **One new dataset of all the clips** joins the clips into one new video instead (not for
+  scans). See below.
+
+### One new dataset of all the clips
+
+The clips are joined in video name order into the video of a new dataset, made on the server.
+
+- Only samples at the same frame rate can be joined, so every clip is annotated at the same
+  rate. The rate is the one the sample was annotated at: every frame of a
+  video at 1 fps and a sample at 1 fps of a video at 30 fps are both at 1 fps.
+- When the videos' files are at one frame rate, the new video has every frame of the clips, and
+  its sample the rate of the samples. When they are not, the new video is at the samples' rate,
+  with only the frames they have (one in 30 of a clip from a sample at 1 fps of a video at
+  30 fps), and its sample has every frame of it. An event tagged on each of those frames is then
+  one tag over them. Samples of a share of the frames (10% at random) are joined only from
+  videos whose files are at one frame rate.
+- Each clip is scaled to the size of the largest video, with black bars where the shape differs.
+  The clips keep their sound.
+- The new dataset has a **Full video** sample at once, with the annotations of the ticked samples
+  inside the clips: everyone's, each keeping its author, and the final set. Each annotation is on
+  the frame of the new video its frame became, and a shape is moved to where its clip's picture
+  is. An event tagged across two clips becomes one tag in each.
+- In that sample, the timeline shows a line where each clip starts, and the bar above it shows
+  which video the clip on screen comes from (its frames there on hover). Each clip has its own
+  objects, as in a clips sample.
+- The new dataset takes only full-video samples and samples of clips: no frame range, reduced
+  frame rate or sampled frames.
+- Its COCO files list where each clip comes from in `info.clips_from`: the video, the samples
+  of it (`video_samples`) and its frames (with `video_frame_step` when only one frame in that
+  many was taken). The dataset page lists the same. Videos joined before the samples were
+  recorded name the video only.
+- It holds the same pictures as the videos its clips come from, so training keeps it on their
+  side: in an export for training it is in the same set (training or validation) as they are, and
+  a fine-tune never sets it aside to test on while training on them. The sample lists of the
+  export and the training forms show **Clips from** under its name.
+- If the join fails, **Reprocess** joins the clips again. Another file cannot be uploaded in its
+  place, since its annotations are on its frames.
 
 ### Tracking through clips
 

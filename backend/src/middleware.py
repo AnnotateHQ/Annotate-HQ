@@ -432,6 +432,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         requests_per_minute: int = 300,
         auth_rpm: int = 60,
         heavy_rpm: int = 6,
+        upload_rpm: int = 30,
         refresh_rpm: int = 60,
         stream_rpm: int = 1500,
         member_add_rpm: int = 20,
@@ -451,10 +452,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # cannot be brute-forced.
         self.refresh_rpm = refresh_rpm
         self.stream_rpm = stream_rpm
-        # "Heavy" bucket: COCO export, dataset re-process, video upload init.
-        # These are CPU/disk/network-expensive and a logged-in attacker
-        # could otherwise DoS the worker pool from a single account.
+        # "Heavy" bucket: dataset re-process. It is CPU/disk-expensive and a
+        # logged-in attacker could otherwise DoS the worker pool from a single
+        # account.
         self.heavy_rpm = heavy_rpm
+        # Uploads have a budget of their own, larger: a folder of videos
+        # uploads one file after the other, and on a fast network more than
+        # six a minute. Each one still waits for a worker in turn.
+        self.upload_rpm = upload_rpm
         # Adding a member by email reveals whether an account exists for that
         # address, so at the general rate it would be a quick way to test many
         # addresses. It has a budget of its own rather than the heavy one, so a
@@ -562,9 +567,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Heavy ops: budget kept low so a single caller cannot tie up
         # ffmpeg/celery workers. Exports are GETs and have a budget of
         # their own (below).
-        is_heavy = request.method == "POST" and (
-            path.endswith("/reprocess") or path.endswith("/upload")
-        )
+        is_heavy = request.method == "POST" and path.endswith("/reprocess")
+        is_upload = request.method == "POST" and path.endswith("/upload")
         # The whole-dataset and statistics exports: built on request, and
         # costly. One sample's COCO is cheap and stays on the general budget,
         # so a script fetching samples one by one is not refused.
@@ -590,7 +594,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         elif is_heavy:
             limit = self.heavy_rpm
             bucket_key = f"rl:{self._principal(request, client_ip)}:heavy"
-            too_many = "uploads and reprocessing requests"
+            too_many = "reprocessing requests"
+        elif is_upload:
+            limit = self.upload_rpm
+            bucket_key = f"rl:{self._principal(request, client_ip)}:uploads"
+            too_many = "uploads"
         elif is_export:
             limit = self.export_rpm
             bucket_key = f"rl:{self._principal(request, client_ip)}:exports"

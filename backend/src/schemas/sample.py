@@ -34,6 +34,9 @@ class SampleCreateRequest(BaseModel):
     # and the event they were tagged with.
     clips: list[tuple[int, int]] | None = Field(None, min_length=1, max_length=10_000)
     event: OneLineStr | None = Field(None, max_length=300)
+    #: For a sample of clips: the sample of the same video whose annotations
+    #: inside the clips it starts with (annotation_copy).
+    copy_from: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def validate_frame_range(self):
@@ -41,6 +44,8 @@ class SampleCreateRequest(BaseModel):
             raise ValueError("end_frame must be >= start_frame")
         if (self.sample_type == SampleType.clips) != (self.clips is not None):
             raise ValueError("A sample of clips, and only that, is given clips")
+        if self.copy_from is not None and self.clips is None:
+            raise ValueError("Only a sample of clips is given annotations to start with")
         if self.sample_type == SampleType.reduced_fps and self.sampling_mode != "fps":
             raise ValueError("A sample at a reduced frame rate is given sampling_fps")
         if self.sampling_mode == "fps":

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useEscapeKey } from '@/hooks/useEscapeKey';
+import { useInWindow } from '@/hooks/useInWindow';
 import { ChevronDown, Download, Loader2 } from 'lucide-react';
 import { downloadExport, type ExportContent } from '@/api/exports';
 import { useToastStore } from '@/stores/toastStore';
@@ -44,6 +45,8 @@ export default function ExportCocoMenu({
   const sizeChoice = video ? ownSizeChoice(video) : null;
   const [atOwnSize, setAtOwnSize] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useInWindow(menuRef, open);
 
   // Like any menu, it closes on a click anywhere else or on Escape.
   const close = useCallback(() => setOpen(false), []);
@@ -97,6 +100,7 @@ export default function ExportCocoMenu({
       </button>
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           aria-label="What to export"
           className="absolute right-0 top-full z-30 mt-1 w-72 rounded-lg border border-slate-200 bg-white py-1 shadow-lg"

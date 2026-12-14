@@ -49,24 +49,30 @@ export default function SampleModal({
   const naming = namingFor(dataset.media_kind);
   const KindIcon = KIND_ICONS[naming.thing === 'scan' ? 'ct' : 'video'];
   // Count the sample's own frames, not its video's: a sample of clips covers only
-  // the frames in its clips.
-  const clips = sample.sample_type === 'clips' ? (sample.keyframes?.clips ?? null) : null;
+  // the frames in its clips, and one at a reduced rate only the frames it kept.
+  const clips = sample.keyframes?.clips ?? null;
   const videoFrames = dataset.frame_count ?? null;
-  const ownFrames = clips
-    ? framesInClips(clips)
-    : sample.sample_type === 'keyframes' || sample.sample_type === 'reduced_fps'
-      ? (sample.keyframes?.frames?.length ?? null)
+  const sampled =
+    sample.sample_type === 'keyframes' || sample.sample_type === 'reduced_fps'
+      ? (sample.keyframes?.frames ?? null)
+      : null;
+  const ownFrames = sampled
+    ? sampled.length
+    : clips
+      ? framesInClips(clips)
       : videoFrames == null
         ? null
         : Math.min(sample.end_frame ?? videoFrames - 1, videoFrames - 1) -
           (sample.start_frame ?? 0) +
           1;
-  // The time of video the sample covers. A sample of separate frames (at a
-  // reduced rate, say) covers the video from its first frame to its last, not
-  // its frame count at the video's rate.
-  const sampled = clips ? null : (sample.keyframes?.frames ?? null);
-  const coveredFrames =
-    sampled && sampled.length > 0 ? sampled[sampled.length - 1]! - sampled[0]! + 1 : ownFrames;
+  // The time of video the sample covers: that of its clips, or, for a sample of
+  // separate frames (at a reduced rate, say), from its first frame to its last,
+  // not its frame count at the video's rate.
+  const coveredFrames = clips
+    ? framesInClips(clips)
+    : sampled && sampled.length > 0
+      ? sampled[sampled.length - 1]! - sampled[0]! + 1
+      : ownFrames;
   // The rate a sample keeps (one frame a second, say), when it has one.
   const keptFps =
     sample.keyframes?.mode === 'stride' || sample.keyframes?.mode === 'fps'

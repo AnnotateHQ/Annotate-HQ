@@ -27,11 +27,19 @@ from src.models.tracking import TrackedObject
 from src.models.user import User
 from src.models.workspace import Workspace
 from src.schemas.media import ReprocessRequest, SeriesChoice, UploadFields
+from src.services import (
+    clip_join,
+    disk_space,
+    media_words,
+    one_at_a_time,
+    stored_upload,
+    upload_stream,
+)
 from src.services import dataset_service as ds_svc
-from src.services import disk_space, media_words, one_at_a_time, stored_upload, upload_stream
 from src.services import scan_service as scan_svc
 from src.services.annotation_space import ANNOTATION_RUNG
 from src.services.errors import Refusal
+from src.services.media_service import SOUND_FILE
 from src.services.media_validation import sanitize_filename
 from src.services.upload_stream import StreamedUpload, receive_body
 from src.services.video_pipeline import (
@@ -184,6 +192,17 @@ async def reset_video_status(
             "detail": "Processing can be restarted with Reprocess",
             "dataset_id": str(dataset_id),
         }
+    if ds.made_from:
+        # A video made of clips of other videos (clip_join) has no file until
+        # its clips are joined, and Reprocess joins them again.
+        ds.video_status = VideoStatus.error
+        ds.video_error_retryable = True
+        ds.video_error = "Joining the clips was interrupted before it finished: use Reprocess."
+        await db.commit()
+        return {
+            "detail": "Joining the clips can be restarted with Reprocess",
+            "dataset_id": str(dataset_id),
+        }
     ds.video_status = VideoStatus.pending
     await db.commit()
     return {"detail": "Status reset to pending", "dataset_id": str(dataset_id)}
@@ -202,6 +221,7 @@ async def reset_video_status(
                             "file": {"type": "string", "format": "binary"},
                             "stream_quality": {"type": "string", "default": ANNOTATION_RUNG},
                             "target_fps": {"type": "number"},
+                            "keep_sound": {"type": "boolean", "default": True},
                         },
                     }
                 }
@@ -342,7 +362,14 @@ async def _upload_video(
             raise HTTPException(status_code=422, detail="A file is required (field 'file')")
         form = _upload_fields(body)
         return await _receive_upload(
-            ds, dataset_id, body, form.stream_quality, form.target_fps, background_tasks, db
+            ds,
+            dataset_id,
+            body,
+            form.stream_quality,
+            form.target_fps,
+            form.keep_sound,
+            background_tasks,
+            db,
         )
     finally:
         # Delete the received file if it was not moved into place (the upload
@@ -368,6 +395,7 @@ async def _receive_upload(
     body: StreamedUpload,
     stream_quality: str,
     target_fps: float | None,
+    keep_sound: bool,
     background_tasks: BackgroundTasks,
     db: AsyncSession,
 ):
@@ -439,11 +467,17 @@ async def _receive_upload(
                 # processing, so a value above it simply means "keep original".
                 # A scan has no rate: its slices are its frames.
                 target_fps=None if body.kind == MediaKind.ct else target_fps,
+                # Whether processing keeps the sound; a scan has none. The
+                # previous video's sound file goes with its streams (below).
+                keep_sound=keep_sound and body.kind != MediaKind.ct,
+                has_sound=False,
                 processing_run=run,
                 # A video or a scan, from the file sent; a scan's description
                 # is written by its processing.
                 media_kind=body.kind,
                 scan_meta=None,
+                # An uploaded file replaces a video made of clips (clip_join).
+                made_from=None,
             ),
         ),
     )
@@ -742,6 +776,26 @@ async def reprocess_video(
         # upload_video), so asking the manager to upload again would not help.
         # The message gives the options that work instead.
         annotated = await ds_svc.annotation_count_for_dataset(db, dataset_id)
+        if ds.made_from:
+            # A video made of clips whose join did not finish: joined again.
+            # The join makes the same frames, so the annotations it was given
+            # when it was made (annotation_copy) stay on theirs; only another
+            # frame rate would move them.
+            if sets_fps and new_fps and annotated:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"This dataset already has {annotated} annotation(s). Changing the "
+                        "frame rate would move every one of them onto a different frame, so it "
+                        "is only possible before annotation starts."
+                    ),
+                )
+            changes: dict[str, Any] = {}
+            if new_quality is not None:
+                changes["stream_quality"] = new_quality
+            if sets_fps:
+                changes["target_fps"] = new_fps
+            return await _join_again(db, dataset_id, background_tasks, w, changes)
         if annotated:
             raise HTTPException(
                 status_code=404,
@@ -820,6 +874,40 @@ async def reprocess_video(
         db=db,
     )
     return {"detail": "Reprocessing started", "dataset_id": str(dataset_id)}
+
+
+async def _join_again(
+    db: AsyncSession,
+    dataset_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    w: media_words.Words,
+    changes: dict[str, Any],
+) -> dict[str, str]:
+    """Starts the join of a dataset's clips again (clip_join), as a new run,
+    with the request's quality or frame rate ``changes``."""
+    run = uuid.uuid4()
+    values: dict[str, Any] = {
+        **changes,
+        "video_status": VideoStatus.uploading,
+        "processing_progress": None,
+        "processing_run": run,
+    }
+    cas = cast(
+        CursorResult[Any],
+        await db.execute(
+            update(Dataset)
+            .where(
+                Dataset.id == dataset_id,
+                Dataset.video_status.notin_([VideoStatus.uploading, VideoStatus.processing]),
+            )
+            .values(**values),
+        ),
+    )
+    if cas.rowcount == 0:
+        raise Refusal(409, f"{w.Video} is already being processed", error_codes.ALREADY_PROCESSING)
+    await db.commit()
+    await clip_join.start(db, str(dataset_id), str(run), background_tasks)
+    return {"detail": "Joining the clips again", "dataset_id": str(dataset_id)}
 
 
 # --- HLS Streaming Endpoints ---
@@ -921,6 +1009,28 @@ async def hls_segment(
     # again), so the browser caches them and revalidates each time (a new video
     # reuses the names).
     return _revalidated_file(request, seg_path, "video/mp2t", st)
+
+
+@router.get("/{dataset_id}/sound")
+async def video_sound(
+    request: Request,
+    dataset_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Return the sound of a video, which the editor plays in step with the
+    pictures: AAC in an MP4 file, starting at the first picture
+    (media_service.extract_sound). 404 when the video has none."""
+    ds = await authorize_dataset(db, dataset_id, current_user)
+    if ds.hls_path is None or not ds.has_sound:
+        raise HTTPException(status_code=404, detail="This video has no sound")
+    path = os.path.join(settings.hls_dir, str(dataset_id), SOUND_FILE)
+    inside, st = await asyncio.to_thread(_stream_file, dataset_id, path)
+    if not inside:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if st is None:
+        raise HTTPException(status_code=404, detail="This video has no sound")
+    return _revalidated_file(request, path, "audio/mp4", st)
 
 
 @router.get("/{dataset_id}/scan/volume")

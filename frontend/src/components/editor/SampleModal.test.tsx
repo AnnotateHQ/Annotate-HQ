@@ -57,6 +57,32 @@ describe('SampleModal', () => {
     expect(screen.getByText('FPS').parentElement!.textContent).toContain('1 (video: 30)');
   });
 
+  // Clips of a 1 fps sample stay at 1 fps: the frames it kept in its clips, the
+  // time of its clips, and its clips listed.
+  it('gives a sample of clips at a reduced rate its kept frames, its clips and their time', () => {
+    show({
+      sample_type: 'reduced_fps',
+      start_frame: 60,
+      end_frame: 299,
+      keyframes: {
+        mode: 'stride',
+        fps: 1,
+        stride: 30,
+        frames: [60, 90, 270],
+        clips: [
+          [60, 119],
+          [270, 299],
+        ],
+      },
+    });
+    expect(frames()).toContain('3');
+    expect(screen.getByText('2 clips:')).toBeInTheDocument();
+    expect(screen.getByText('60 – 119, 270 – 299')).toBeInTheDocument();
+    // 90 frames at 30 fps.
+    expect(screen.getByText('Duration').parentElement!.textContent).toContain('0:03');
+    expect(screen.getByText('FPS').parentElement!.textContent).toContain('1 (video: 30)');
+  });
+
   it('counts a sample of separate frames by its frames', () => {
     show({ sample_type: 'keyframes', start_frame: 0, keyframes: { frames: [0, 50, 100] } });
     expect(frames()).toContain('3');

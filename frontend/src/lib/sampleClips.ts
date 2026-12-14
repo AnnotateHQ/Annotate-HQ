@@ -32,11 +32,29 @@ export function clipNumber(clips: Clip[], frame: number): number {
   return Math.min(clipIndexAt(clips, frame) + 1, clips.length);
 }
 
+/** Clips in order, with clips that overlap or touch joined into one. */
+export function mergedClips(clips: Clip[]): Clip[] {
+  const out: Clip[] = [];
+  for (const [s, e] of [...clips].sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last && s <= last[1] + 1) last[1] = Math.max(last[1], e);
+    else out.push([s, e]);
+  }
+  return out;
+}
+
 export function framesInClips(clips: Clip[]): number {
   return clips.reduce((n, [first, last]) => n + last - first + 1, 0);
 }
 
 /** "3 clips, 151 frames"; of a CT scan, "3 slice ranges, 151 slices". */
+/** How many clips: "4 clips" (slice ranges for a scan). */
+export function clipsCount(clips: Clip[], scan = false): string {
+  const n = clips.length;
+  const clipWord = scan ? (n === 1 ? 'slice range' : 'slice ranges') : n === 1 ? 'clip' : 'clips';
+  return `${formatNumber(n)} ${clipWord}`;
+}
+
 export function clipsSummary(clips: Clip[], scan = false): string {
   const n = clips.length;
   const clipWord = scan ? (n === 1 ? 'slice range' : 'slice ranges') : n === 1 ? 'clip' : 'clips';
@@ -105,4 +123,39 @@ export function stepInClips(clips: Clip[], frame: number, steps: number): number
   const joined = joinClips(clips);
   const cell = joined.cellOf(snapToClip(clips, frame, frame - steps)) + steps;
   return joined.frameOf(Math.max(0, Math.min(joined.frames - 1, cell)));
+}
+
+/** Where a clip of a video joined from clips of other videos comes from: its
+ *  video, and its first and last frames there. */
+export interface ClipSource {
+  name: string;
+  first: number;
+  last: number;
+}
+
+/** The clips of a dataset joined from clips of other videos, in its own
+ *  frames, with where each comes from; null for any other dataset. */
+export function joinedParts(
+  madeFrom:
+    | { parts: { dataset_name: string; first: number; last: number; at: number; frames: number }[] }
+    | null
+    | undefined,
+): { clips: Clip[]; sources: ClipSource[] } | null {
+  const parts = madeFrom?.parts;
+  if (!parts?.length) return null;
+  return {
+    clips: parts.map((p) => [p.at, p.at + p.frames - 1] as Clip),
+    sources: parts.map((p) => ({ name: p.dataset_name, first: p.first, last: p.last })),
+  };
+}
+
+/** The frame rates of `ids`, each once, lowest first (rates within a millionth
+ *  are one rate). Unknown rates are left out. */
+export function ratesOf(ids: string[], fps: Record<string, number | null>): number[] {
+  const rates: number[] = [];
+  for (const id of ids) {
+    const r = fps[id];
+    if (r && !rates.some((x) => Math.abs(x - r) < 1e-6)) rates.push(r);
+  }
+  return rates.sort((a, b) => a - b);
 }

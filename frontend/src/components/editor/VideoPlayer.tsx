@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
 import Hls from 'hls.js';
 import { usePlaybackStore, useViewportStore } from '../../stores/editor';
 import { effectiveEnd, stretchAt } from '../../stores/editor/playbackStore';
 import { clipHolding, snapToClip } from '../../lib/sampleClips';
 import { useAuthStore } from '../../stores/authStore';
 import { refreshAccessToken } from '../../api/refreshAuth';
+import { fetchVideoSound } from '../../api/media';
 import {
   ANNOTATION_RENDITION_HEIGHT,
   authorizeHlsRequest,
@@ -27,14 +28,21 @@ const HAVE_CURRENT_DATA = 2;
 const FRAME_RETRY_MS = 1500;
 /** Delays before each new request for a playlist that could not be loaded. */
 const MANIFEST_RETRY_MS = [2000, 4000, 8000, 16000, 30000];
-/** The next frame to show while playing frame by frame (stepped playback):
- *  the next kept frame of a reduced-frame-rate sample, else the next frame,
- *  into the next clip past a clip's end. Undefined at the end. */
-function nextShown(s: ReturnType<typeof usePlaybackStore.getState>): number | undefined {
-  if (s.keptOnly) return s.keyframes?.find((f) => f > s.currentFrame);
-  let next = s.currentFrame + 1;
-  if (s.clips) next = snapToClip(s.clips, next, s.currentFrame);
-  return next > s.currentFrame && next <= effectiveEnd(s) ? next : undefined;
+/** The kept frame on screen at a frame of the video while a sample at a
+ *  reduced frame rate plays: the last kept frame at or before it, as each kept
+ *  frame stands for the video up to the next one. Undefined before the first. */
+function keptAt(kept: number[], frame: number): number | undefined {
+  let lo = 0;
+  let hi = kept.length - 1;
+  let found: number | undefined;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (kept[mid]! <= frame) {
+      found = kept[mid];
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return found;
 }
 
 /** After the buffer is flushed for a frame, how many more times the frame is
@@ -42,6 +50,38 @@ function nextShown(s: ReturnType<typeof usePlaybackStore.getState>): number | un
  *  as failed. */
 const POST_FLUSH_CHECKS = 3;
 const POST_FLUSH_WAIT_MS = 500;
+
+/** How the sound is kept in step with the pictures, in seconds. Within
+ *  SOUND_TOLERANCE_S it plays at the pictures' speed. Up to SOUND_JUMP_S away
+ *  it plays slightly faster or slower until it is back (the browser keeps the
+ *  pitch, so this is not heard); it starts a little late, as a browser takes a
+ *  moment to start a sound. Further away it jumps to the pictures, which is a
+ *  small break in the sound. */
+const SOUND_TOLERANCE_S = 0.02;
+const SOUND_JUMP_S = 0.25;
+/** How much the sound's speed is changed to catch up: 1.5% for every 10 ms
+ *  away, at most 10%. A sound that starts 70 ms late is in step within half a
+ *  second. */
+const SOUND_NUDGE_PER_S = 1.5;
+const SOUND_MAX_NUDGE = 0.1;
+/** How often the sound is checked against the playback clock of a sample at a
+ *  reduced frame rate (a video's sound is checked at each of its timeupdates). */
+const SOUND_CHECK_MS = 250;
+
+/** Keeps a playing sound in step with the pictures at `at` seconds, playing at
+ *  `rate`: slightly faster or slower while it is a little away, a jump when it
+ *  is far. */
+function followSound(audio: HTMLAudioElement, at: number, rate: number): void {
+  const gap = audio.currentTime - at;
+  let nudge = 0;
+  if (Math.abs(gap) > SOUND_JUMP_S) {
+    audio.currentTime = at;
+  } else if (Math.abs(gap) > SOUND_TOLERANCE_S) {
+    // Slower when ahead, faster when behind; less as it gets closer.
+    nudge = -Math.sign(gap) * Math.min(SOUND_MAX_NUDGE, Math.abs(gap) * SOUND_NUDGE_PER_S);
+  }
+  audio.playbackRate = rate * (1 + nudge);
+}
 
 interface VideoPlayerProps {
   hlsUrl: string;
@@ -57,12 +97,19 @@ interface VideoPlayerProps {
    *  in the meantime appear on a page that does not know about it yet (showing
    *  "Frame 0 / 0" with drawing allowed). */
   streamExpected?: boolean;
+  /** The dataset whose sound plays beside the pictures, or null when the video
+   *  has none. The streams have no sound: it is a file of its own. */
+  soundDatasetId?: string | null;
+  /** Why the video has no sound, shown beside the speed; null when it has some. */
+  noSound?: string | null;
 }
 
 export default function VideoPlayer({
   hlsUrl,
   coordSize,
   streamExpected = true,
+  soundDatasetId = null,
+  noSound = null,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -72,14 +119,9 @@ export default function VideoPlayer({
 
   const fps = usePlaybackStore((s) => s.fps);
   const isPlaying = usePlaybackStore((s) => s.isPlaying);
-  // On a sample at a reduced frame rate, playback steps from one kept frame to
-  // the next (see below) instead of playing the video.
+  // On a sample at a reduced frame rate, playback shows its kept frames in
+  // real time, each a seek (see below), instead of playing the video.
   const keptOnly = usePlaybackStore((s) => s.keptOnly);
-  // Playback shows the frames one after another, each a seek: the kept frames
-  // of a reduced-frame-rate sample, or every frame of a video reduced at upload
-  // (stepRate).
-  const stepRate = usePlaybackStore((s) => s.stepRate);
-  const stepped = keptOnly || stepRate !== null;
   const setIsPlaying = usePlaybackStore((s) => s.setIsPlaying);
   const setCurrentFrame = usePlaybackStore((s) => s.setCurrentFrame);
   const setVideoSize = useViewportStore((s) => s.setVideoSize);
@@ -430,11 +472,10 @@ export default function VideoPlayer({
       if (!live) return;
       presentedRef.current = meta.mediaTime;
       const store = usePlaybackStore.getState();
-      // Playing the kept frames of a reduced-frame-rate sample, or a video
-      // reduced at upload, is a series of seeks, so each picture is treated as
-      // the result of a seek and the playback steps below do not apply.
-      const state =
-        store.keptOnly || store.stepRate !== null ? { ...store, isPlaying: false } : store;
+      // Playing the kept frames of a reduced-frame-rate sample is a series of
+      // seeks, so each picture is treated as the result of a seek and the
+      // playback steps below do not apply.
+      const state = store.keptOnly ? { ...store, isPlaying: false } : store;
       // Playback started before the first picture arrived, so no seek will end
       // and mark the picture as shown. Mark it here.
       if (state.isPlaying && !state.pictureShown) state.setPictureShown(true);
@@ -641,8 +682,8 @@ export default function VideoPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (isPlaying && stepped) {
-      // The frames are shown one after another by the effect below, so the
+    if (isPlaying && keptOnly) {
+      // The kept frames are shown in real time by the effect below, so the
       // element stays paused.
       wasPlayingRef.current = true;
       video.pause();
@@ -681,61 +722,101 @@ export default function VideoPlayer({
       wasPlayingRef.current = false;
     }
     return () => cancelAnimationFrame(rafRef.current);
-  }, [isPlaying, stepped, syncFrame, setIsPlaying, seekToFrame, fps]);
+  }, [isPlaying, keptOnly, syncFrame, setIsPlaying, seekToFrame, fps]);
 
-  // Playback of a sample at a reduced frame rate shows its frames one after
-  // another at the video's own frame rate, as a video made of only those
-  // frames would play: at normal speed, a 1 fps sample of a 30 fps video shows
-  // 30 of its frames per second. A video reduced at upload plays the same way,
-  // every frame at its source's rate. Each picture is waited for before the
-  // next, so none is skipped; seeking is fast enough for about 40 frames per
-  // second on a 1080p stream.
+  // Playback of a sample at a reduced frame rate runs in real time: each kept
+  // frame stays on screen for as long as it stands for in the video, up to the
+  // next kept frame, so a 1 fps sample shows one picture a second at normal
+  // speed, with the video's sound. The time runs on a clock, read by the sound
+  // too (keptClockRef), and the kept frame at that time is shown with a seek.
+  // A picture slow to come is not waited for beyond 2 seconds: the clock keeps
+  // the time and the kept frame due then is shown next. Paused and played
+  // again on the same frame of the same sample, it goes on from the time where
+  // it stopped.
+  const keptClockRef = useRef<(() => number) | null>(null);
+  const keptPausedRef = useRef<{ frame: number; time: number; kept: number[] | null } | null>(null);
   useEffect(() => {
-    if (!isPlaying || !stepped) return;
-    let timer: ReturnType<typeof setTimeout>;
-    let gone = false;
+    if (!isPlaying || !keptOnly) return;
+    const start = usePlaybackStore.getState();
+    const paused = keptPausedRef.current;
+    keptPausedRef.current = null;
+    let base =
+      paused && paused.frame === start.currentFrame && paused.kept === start.keyframes
+        ? paused.time
+        : start.currentFrame / fps;
+    let at = performance.now();
+    let speed = Math.max(0.05, start.playbackSpeed);
+    const now = () => base + ((performance.now() - at) / 1000) * speed;
+    keptClockRef.current = now;
+    let shownFrame = start.currentFrame;
     let lastStep = performance.now();
     // Whether the picture of the last step is on screen.
     let shown = true;
-    const every = () =>
-      1000 /
-      Math.max(1, stepRate ?? fps) /
-      Math.max(0.05, usePlaybackStore.getState().playbackSpeed);
+    let timer: ReturnType<typeof setTimeout>;
+    let gone = false;
+    let ended = false;
     const tick = () => {
       if (gone) return;
       const s = usePlaybackStore.getState();
       if (!s.isPlaying) return;
-      const video = videoRef.current;
-      const since = performance.now() - lastStep;
-      // Never wait more than 2 seconds for a picture that does not come.
-      const ready = (shown && !video?.seeking) || since > 2000;
-      if (!ready || since < every()) {
-        timer = setTimeout(tick, 4);
-        return;
+      if (Math.max(0.05, s.playbackSpeed) !== speed) {
+        base = now();
+        at = performance.now();
+        speed = Math.max(0.05, s.playbackSpeed);
       }
-      const next = nextShown(s);
-      if (next === undefined) {
+      // Moved during playback (a typed frame, a click on the timeline): the
+      // time goes on from there.
+      if (s.currentFrame !== shownFrame) {
+        shownFrame = s.currentFrame;
+        base = s.currentFrame / fps;
+        at = performance.now();
+      }
+      let time = now();
+      // Between two clips (a sample of clips at a reduced rate): the time goes
+      // on from the start of the next clip, as a sample of clips plays.
+      const reached = Math.floor(time * fps + 1e-6);
+      if (s.clips && !clipHolding(s.clips, reached)) {
+        const next = s.clips.find((c) => c[0] > reached);
+        if (next) {
+          base = next[0] / fps;
+          at = performance.now();
+          time = base;
+        }
+      }
+      if (time * fps >= effectiveEnd(s) + 1) {
+        ended = true;
         setIsPlaying(false);
         return;
       }
-      lastStep = performance.now();
-      playedFrameRef.current = next;
-      setCurrentFrame(next);
-      seekToFrame(next);
-      if (video && 'requestVideoFrameCallback' in video) {
-        shown = false;
-        video.requestVideoFrameCallback(() => {
-          shown = true;
-        });
+      const due = keptAt(s.keyframes ?? [], Math.floor(time * fps + 1e-6));
+      const video = videoRef.current;
+      const ready = (shown && !video?.seeking) || performance.now() - lastStep > 2000;
+      if (due !== undefined && due > shownFrame && ready) {
+        lastStep = performance.now();
+        shownFrame = due;
+        playedFrameRef.current = due;
+        setCurrentFrame(due);
+        seekToFrame(due);
+        if (video && 'requestVideoFrameCallback' in video) {
+          shown = false;
+          video.requestVideoFrameCallback(() => {
+            shown = true;
+          });
+        }
       }
-      timer = setTimeout(tick, 4);
+      timer = setTimeout(tick, 10);
     };
-    timer = setTimeout(tick, every());
+    timer = setTimeout(tick, 10);
     return () => {
       gone = true;
       clearTimeout(timer);
+      keptClockRef.current = null;
+      if (!ended) {
+        const kept = usePlaybackStore.getState().keyframes;
+        keptPausedRef.current = { frame: shownFrame, time: now(), kept };
+      }
     };
-  }, [isPlaying, stepped, stepRate, fps, seekToFrame, setCurrentFrame, setIsPlaying]);
+  }, [isPlaying, keptOnly, fps, seekToFrame, setCurrentFrame, setIsPlaying]);
 
   // Once the first picture has loaded, check the frame that a seek requested
   // before then (it was set as the element's start time, without waiting).
@@ -795,17 +876,181 @@ export default function VideoPlayer({
     }
   }, [currentFrame, fps, seekToFrame, isPlaying]);
 
+  // The video's sound, fetched once and played by an audio element that follows
+  // the pictures: it plays, pauses, moves and changes speed with them. On a
+  // sample at a reduced frame rate it follows the playback clock instead, as the
+  // video element stays paused between the kept frames.
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [soundUrl, setSoundUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!soundDatasetId) return;
+    const controller = new AbortController();
+    let url: string | null = null;
+    fetchVideoSound(soundDatasetId, controller.signal)
+      .then((blob) => {
+        url = URL.createObjectURL(blob);
+        setSoundUrl(url);
+      })
+      .catch(() => {
+        // No sound to play: the pictures play on their own.
+      });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+      setSoundUrl(null);
+    };
+  }, [soundDatasetId]);
+
+  const soundMuted = usePlaybackStore((s) => s.soundMuted);
+  const soundVolume = usePlaybackStore((s) => s.soundVolume);
+  const setSoundAvailable = usePlaybackStore((s) => s.setSoundAvailable);
+  const soundOn = soundUrl !== null;
+  useEffect(() => {
+    setSoundAvailable(soundOn);
+    return () => setSoundAvailable(false);
+  }, [soundOn, setSoundAvailable]);
+  const setNoSound = usePlaybackStore((s) => s.setNoSound);
+  useEffect(() => {
+    setNoSound(noSound);
+    return () => setNoSound(null);
+  }, [noSound, setNoSound]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.muted = soundMuted;
+    audio.volume = soundVolume;
+  }, [soundMuted, soundVolume, soundUrl]);
+
+  // Safari lets a sound start only from a click or a key, and the sound here
+  // starts a moment later, when the pictures do. So the first click or key in
+  // the page starts the sound and stops it at once, unheard; after that Safari
+  // lets it play.
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const unlock = () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+      if (!audio.paused) return;
+      const video = videoRef.current;
+      if (video && !video.paused) {
+        // Playing already, without the sound: it joins now.
+        audio.currentTime = video.currentTime;
+        audio.play().catch(() => {});
+        return;
+      }
+      audio.play().catch(() => {
+        // Stopped at once below.
+      });
+      audio.pause();
+    };
+    window.addEventListener('pointerdown', unlock, true);
+    window.addEventListener('keydown', unlock, true);
+    return () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+    };
+  }, [soundUrl]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    const audio = audioRef.current;
+    if (!video || !audio || !soundOn || keptOnly) return;
+    const follow = () => followSound(audio, video.currentTime, video.playbackRate);
+    const play = () => {
+      if (video.paused || video.seeking) return;
+      if (!audio.paused) {
+        follow();
+        return;
+      }
+      // Silent, it moves to the pictures exactly: no break to hear.
+      if (Math.abs(audio.currentTime - video.currentTime) > SOUND_TOLERANCE_S) {
+        audio.currentTime = video.currentTime;
+      }
+      audio.playbackRate = video.playbackRate;
+      // Not past the sound's end (a duration not known yet is NaN).
+      if (!(audio.currentTime >= audio.duration)) {
+        audio.play().catch(() => {
+          // Refused by the browser: the pictures play on without sound.
+        });
+      }
+    };
+    const stop = () => audio.pause();
+    const moved = () => {
+      audio.currentTime = video.currentTime;
+      play();
+    };
+    const check = () => {
+      if (!audio.paused) follow();
+    };
+    const listeners: [string, () => void][] = [
+      ['playing', play],
+      ['pause', stop],
+      ['waiting', stop],
+      ['seeking', stop],
+      ['seeked', moved],
+      ['ratechange', follow],
+      ['timeupdate', check],
+    ];
+    for (const [name, fn] of listeners) video.addEventListener(name, fn);
+    // Where the pictures are now, and playing if they are.
+    audio.currentTime = video.currentTime;
+    play();
+    return () => {
+      for (const [name, fn] of listeners) video.removeEventListener(name, fn);
+      audio.pause();
+    };
+  }, [soundOn, keptOnly]);
+
+  // On a sample at a reduced frame rate, the sound follows the playback clock
+  // while it plays, and stops with it.
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !soundOn || !keptOnly) return;
+    if (!isPlaying) {
+      audio.pause();
+      return;
+    }
+    const step = () => {
+      const time = keptClockRef.current?.();
+      if (time === undefined) return;
+      const rate = Math.max(0.05, usePlaybackStore.getState().playbackSpeed);
+      if (!audio.paused) {
+        followSound(audio, time, rate);
+        return;
+      }
+      // Not past the sound's end (a duration not known yet is NaN).
+      if (time >= audio.duration) return;
+      audio.currentTime = time;
+      audio.playbackRate = rate;
+      audio.play().catch(() => {
+        // Refused by the browser: the pictures play on without sound.
+      });
+    };
+    step();
+    const timer = window.setInterval(step, SOUND_CHECK_MS);
+    return () => {
+      window.clearInterval(timer);
+      audio.pause();
+    };
+  }, [soundOn, keptOnly, isPlaying]);
+
   return (
-    // object-fill, not object-contain: the wrapper is the annotation-space
-    // rectangle (positioned by the editor from videoSize), so the frame must
-    // fill it exactly. contain would letterbox again by the current rendition's
-    // own aspect ratio and shift the video relative to the annotations.
-    <video
-      ref={videoRef}
-      className="absolute inset-0 w-full h-full object-fill pointer-events-none"
-      muted
-      playsInline
-      preload="auto"
-    />
+    <>
+      {/* object-fill, not object-contain: the wrapper is the annotation-space
+          rectangle (positioned by the editor from videoSize), so the frame must
+          fill it exactly. contain would letterbox again by the current
+          rendition's own aspect ratio and shift the video relative to the
+          annotations. */}
+      <video
+        ref={videoRef}
+        className="absolute inset-0 w-full h-full object-fill pointer-events-none"
+        muted
+        playsInline
+        preload="auto"
+      />
+      {soundUrl && <audio ref={audioRef} src={soundUrl} preload="auto" data-testid="video-sound" />}
+    </>
   );
 }

@@ -11,6 +11,8 @@ chosen per sample as for shapes (training_service):
 - ``all``: every annotator's own, a reviewer's correction standing in for what
   it corrects, and what a reviewer rejected left out;
 - ``mine``: the caller's own;
+- ``person``: one person's own (for Create clips on the workspace page; an
+  export does not offer it);
 - ``auto``, the default: the final set where the sample has one, else the
   final set its rule would build, else the caller's own.
 
@@ -69,7 +71,7 @@ class SampleMarks:
     sample_name: str
     dataset_id: uuid.UUID
     dataset_name: str
-    # The layer used: final | rule | all | mine.
+    # The layer used: final | rule | all | mine | person.
     source: str
     # How many annotators the rule combined (else None).
     layers: int | None = None
@@ -82,6 +84,8 @@ class SampleMarks:
     # ascending and apart, since a long video has millions of frames.
     runs: list[range] = field(default_factory=list)
     note: str | None = None
+    # For a video joined from clips, the videos its clips come from.
+    clips_from: list[dict[str, str]] = field(default_factory=list)
 
 
 def as_runs(frames: list[int]) -> list[range]:
@@ -184,12 +188,15 @@ async def marks(
     user: User,
     *,
     sample_ids: set[uuid.UUID] | None = None,
+    person_id: uuid.UUID | None = None,
+    label_types: tuple[LabelType, ...] = (LabelType.event, LabelType.text),
 ) -> list[SampleMarks]:
-    """The events and texts of the labels (those of type event or text, of
-    this workspace) in each sample, from the layer ``source`` picks. Samples
-    that give nothing are left out, unless their layer might have given
-    something: then they are listed with a note saying why it did not."""
-    if source not in SOURCES:
+    """The events and texts of the labels (those of ``label_types``, of this
+    workspace) in each sample, from the layer ``source`` picks (``person``:
+    the layer of ``person_id``). Samples that give nothing are
+    left out, unless their layer might have given something: then they are
+    listed with a note saying why it did not."""
+    if source not in SOURCES and not (source == "person" and person_id is not None):
         raise ValueError(f"Unknown source {source!r}")
     labels = {
         lab.id: lab
@@ -198,7 +205,7 @@ async def marks(
                 select(Label).where(
                     Label.id.in_(label_ids),
                     Label.workspace_id == workspace_id,
-                    Label.label_type.in_((LabelType.event, LabelType.text)),
+                    Label.label_type.in_(label_types),
                 )
             )
         ).scalars()
@@ -334,6 +341,12 @@ async def marks(
                 if not a.is_final and a.adjudicates_id is None and a.created_by_id == user.id
             ]
             might = source == "auto"
+        elif chosen == "person":
+            taken = [
+                a
+                for a in here
+                if not a.is_final and a.adjudicates_id is None and a.created_by_id == person_id
+            ]
         else:  # all
             taken = [
                 a for a in here if not a.is_final and a.id not in corrected and a.id not in rejected
@@ -356,6 +369,7 @@ async def marks(
             events=events,
             texts=texts,
             note=note,
+            clips_from=sample_clips.joined_from(ds.made_from),
         )
         if events:
             sm.runs = sample_runs(sample, ds.frame_count, lo, hi if hi is not None else lo)

@@ -1416,8 +1416,8 @@ describe('a CT scan in the editor', () => {
   // A failed load (a 502 or a cut connection) shows the reason at once, with a
   // Retry button.
   it('says at once that the scan could not be loaded, and Retry loads it', async () => {
-    const good = (globalThis.fetch as ReturnType<typeof vi.fn>).getMockImplementation()!;
-    const fetchMock = vi.fn(async () => new Response('Bad Gateway', { status: 502 }));
+    const good = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('Bad Gateway', { status: 502 }));
     vi.stubGlobal('fetch', fetchMock);
     open();
     render(<ScanLoadFailed />);
@@ -1431,8 +1431,8 @@ describe('a CT scan in the editor', () => {
   });
 
   it('says a lost connection in plain words, and tries again when it is back', async () => {
-    const good = (globalThis.fetch as ReturnType<typeof vi.fn>).getMockImplementation()!;
-    const fetchMock = vi.fn(async () => {
+    const good = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    const fetchMock = vi.fn<typeof fetch>(async () => {
       throw new TypeError('Failed to fetch');
     });
     vi.stubGlobal('fetch', fetchMock);

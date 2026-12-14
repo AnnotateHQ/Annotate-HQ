@@ -244,3 +244,52 @@ describe('FrameTimeline with a range being set up', () => {
     expect(grip?.rect[0]).toBeCloseTo(116.5);
   });
 });
+
+/** A canvas context that records the text drawn on it. */
+function recordingContext(texts: string[]) {
+  const ctx: Record<string | symbol, unknown> = {};
+  return new Proxy(ctx, {
+    get: (t, k) => {
+      if (k === 'fillText') return (text: string) => texts.push(text);
+      if (k === 'measureText') return (text: string) => ({ width: text.length * 6 });
+      if (!(k in t)) t[k] = vi.fn();
+      return t[k];
+    },
+    set: (t, k, v) => {
+      t[k] = v;
+      return true;
+    },
+  });
+}
+
+// "Events" chosen in a workspace with no event label showed every label's
+// row, as if nothing had been chosen. It now says there is none.
+describe('FrameTimeline with no label of the kind chosen', () => {
+  it('says so on the track, and draws no label row', () => {
+    const texts: string[] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      recordingContext(texts) as never,
+    );
+    const { container } = render(
+      <FrameTimeline
+        allLabels={labels(3)}
+        visibleLabelIds={new Set()}
+        emptyText="No events defined in the workspace"
+      />,
+    );
+    expect(texts).toContain('No events defined in the workspace');
+    expect(texts.some((t) => t.startsWith('Label'))).toBe(false);
+    const rows = (container.firstElementChild as HTMLElement).firstElementChild as HTMLElement;
+    expect(rows.style.height).toBe('20px');
+  });
+
+  it('shows every label when nothing is chosen', () => {
+    const texts: string[] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      recordingContext(texts) as never,
+    );
+    render(<FrameTimeline allLabels={labels(2)} visibleLabelIds={null} emptyText="unused" />);
+    expect(texts).toEqual(expect.arrayContaining(['Label 0', 'Label 1']));
+    expect(texts).not.toContain('unused');
+  });
+});

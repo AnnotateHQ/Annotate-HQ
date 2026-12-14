@@ -1,11 +1,17 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import EditorPlayerBar from './EditorPlayerBar';
+import type { Label } from '../../api/labels';
 import { usePlaybackStore, useEditorUIStore } from '../../stores/editor';
 import { useScanStore } from '../../stores/editor/scanStore';
 
-// The timeline draws on a canvas; these tests check the frame counter.
-vi.mock('./FrameTimeline', () => ({ default: () => null }));
+// The timeline draws on a canvas; these tests check the frame counter, and
+// what the bar asks the timeline to write when no label of a kind exists.
+vi.mock('./FrameTimeline', () => ({
+  default: (p: { emptyText?: string }) => (
+    <div data-testid="timeline" data-empty={p.emptyText ?? ''} />
+  ),
+}));
 
 describe('the frame counter', () => {
   beforeEach(() => {
@@ -135,5 +141,166 @@ describe('typing a frame number', () => {
     fireEvent.click(screen.getByRole('button', { name: '40' }));
     fireEvent.keyDown(screen.getByLabelText('Frame:'), { key: 'Enter' });
     expect(useEditorUIStore.getState().textBoxAsked).toBe(asked);
+  });
+});
+
+describe('the sound control', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    usePlaybackStore.setState({
+      totalFrames: 600,
+      currentFrame: 0,
+      rangeStart: 0,
+      rangeEnd: null,
+      keyframes: null,
+      soundAvailable: true,
+      soundMuted: false,
+      soundVolume: 1,
+    });
+  });
+
+  // Without it, people took the missing sound controls for a fault.
+  it('says when the video has no sound, and why on hover', () => {
+    usePlaybackStore.setState({
+      soundAvailable: false,
+      noSound: 'No sound: this video has no sound track.',
+    });
+    const { rerender } = render(<EditorPlayerBar labels={[]} />);
+    expect(screen.getByText('No sound').closest('[title]')).toHaveAttribute(
+      'title',
+      'No sound: this video has no sound track.',
+    );
+    usePlaybackStore.setState({ soundAvailable: true });
+    rerender(<EditorPlayerBar labels={[]} />);
+    expect(screen.queryByText('No sound')).toBeNull();
+    usePlaybackStore.setState({ noSound: null });
+  });
+
+  it('is there only while the video has sound to play', () => {
+    const { rerender } = render(<EditorPlayerBar labels={[]} />);
+    expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: 'Volume' })).toBeInTheDocument();
+    usePlaybackStore.setState({ soundAvailable: false });
+    rerender(<EditorPlayerBar labels={[]} />);
+    expect(screen.queryByRole('button', { name: 'Mute' })).toBeNull();
+    expect(screen.queryByRole('slider', { name: 'Volume' })).toBeNull();
+  });
+
+  it('mutes and unmutes, and the browser remembers it', () => {
+    render(<EditorPlayerBar labels={[]} />);
+    const button = screen.getByRole('button', { name: 'Mute' });
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(button).toHaveAttribute('title', 'Mute');
+    fireEvent.click(button);
+    expect(usePlaybackStore.getState().soundMuted).toBe(true);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(button).toHaveAttribute('title', 'Unmute');
+    expect(localStorage.getItem('annotatehq.editor.soundMuted')).toBe('1');
+    // Muted, the slider shows no volume.
+    expect(screen.getByRole('slider', { name: 'Volume' })).toHaveValue('0');
+    fireEvent.click(button);
+    expect(usePlaybackStore.getState().soundMuted).toBe(false);
+    expect(localStorage.getItem('annotatehq.editor.soundMuted')).toBe('0');
+  });
+
+  it('sets the volume, remembered, and turning it up unmutes', () => {
+    usePlaybackStore.setState({ soundMuted: true });
+    render(<EditorPlayerBar labels={[]} />);
+    fireEvent.change(screen.getByRole('slider', { name: 'Volume' }), { target: { value: '0.35' } });
+    expect(usePlaybackStore.getState().soundVolume).toBeCloseTo(0.35);
+    expect(usePlaybackStore.getState().soundMuted).toBe(false);
+    expect(localStorage.getItem('annotatehq.editor.soundVolume')).toBe('0.35');
+  });
+
+  it('lets go of the focus after a drag, so the shortcuts work again', () => {
+    render(<EditorPlayerBar labels={[]} />);
+    const slider = screen.getByRole('slider', { name: 'Volume' });
+    slider.focus();
+    expect(document.activeElement).toBe(slider);
+    fireEvent.pointerUp(slider);
+    expect(document.activeElement).not.toBe(slider);
+  });
+});
+
+describe('the timeline filter', () => {
+  const label = (id: string, label_type: string) =>
+    ({ id, name: id, color: '#22c55e', label_type }) as unknown as Label;
+  afterEach(() => useEditorUIStore.setState({ timelineFilterMode: 'all' }));
+
+  it('says when the workspace has no label of the kind chosen', () => {
+    useEditorUIStore.setState({ timelineFilterMode: 'events' });
+    const { rerender } = render(<EditorPlayerBar labels={[label('Liver', 'shape')]} />);
+    expect(screen.getByTestId('timeline')).toHaveAttribute(
+      'data-empty',
+      'No events defined in the workspace',
+    );
+    useEditorUIStore.setState({ timelineFilterMode: 'shapes' });
+    rerender(<EditorPlayerBar labels={[label('Cut', 'event')]} />);
+    expect(screen.getByTestId('timeline')).toHaveAttribute(
+      'data-empty',
+      'No shapes defined in the workspace',
+    );
+    useEditorUIStore.setState({ timelineFilterMode: 'all' });
+    rerender(<EditorPlayerBar labels={[]} />);
+    expect(screen.getByTestId('timeline')).toHaveAttribute('data-empty', '');
+  });
+
+  it('speaks of slice marks on a CT scan', () => {
+    useScanStore.setState({ isScan: true });
+    try {
+      useEditorUIStore.setState({ timelineFilterMode: 'events' });
+      render(<EditorPlayerBar labels={[]} />);
+      expect(screen.getByTestId('timeline')).toHaveAttribute(
+        'data-empty',
+        'No slice marks defined in the workspace',
+      );
+    } finally {
+      useScanStore.setState({ isScan: false });
+    }
+  });
+});
+
+// The whole video of clips joined from other videos: each clip says which
+// video it comes from.
+describe('the clip counter of a video joined from clips', () => {
+  afterEach(() => usePlaybackStore.setState({ clips: null, clipSources: null }));
+
+  it('names the video the clip on screen comes from', () => {
+    usePlaybackStore.setState({
+      totalFrames: 150,
+      rangeStart: 0,
+      rangeEnd: null,
+      currentFrame: 120,
+      keyframes: null,
+      clips: [
+        [0, 99],
+        [100, 149],
+      ],
+      clipSources: [
+        { name: 'Case A', first: 10, last: 109 },
+        { name: 'Case B', first: 30, last: 79 },
+      ],
+    });
+    render(<EditorPlayerBar labels={[]} />);
+    const counter = screen.getByTestId('clip-counter');
+    expect(counter).toHaveTextContent('Clip 2 of 2');
+    expect(counter).toHaveAttribute('title', 'From Case B, frames 30 to 79');
+    expect(screen.getByTestId('clip-source')).toHaveTextContent('· Case B');
+  });
+
+  it('names nothing on a sample of clips of one video', () => {
+    usePlaybackStore.setState({
+      totalFrames: 150,
+      currentFrame: 10,
+      clips: [
+        [0, 20],
+        [40, 60],
+      ],
+      clipSources: null,
+    });
+    render(<EditorPlayerBar labels={[]} />);
+    expect(screen.getByTestId('clip-counter')).toHaveTextContent('Clip 1 of 2');
+    expect(screen.getByTestId('clip-counter')).not.toHaveAttribute('title');
+    expect(screen.queryByTestId('clip-source')).toBeNull();
   });
 });

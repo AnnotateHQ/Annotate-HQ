@@ -259,10 +259,26 @@ async def _source(
 def built_rule(sample: Sample) -> str | None:
     """The rule the sample's final set was built by; None when it was not
     built, or when no rule was recorded for its build."""
-    if sample.final_built_at is None or not sample.final_source:
+    return rule_built_by(sample.final_built_at, sample.final_source)
+
+
+def rule_built_by(built_at: datetime | None, source: str | None) -> str | None:
+    """built_rule, from a sample's final_built_at and final_source."""
+    if built_at is None or not source:
         return None
-    rule = sample.final_source.split("|", 1)[0]
+    rule = source.split("|", 1)[0]
     return rule if rule in consensus.RULES else None
+
+
+async def mark_copied(db: AsyncSession, sample: Sample, rule: str | None) -> None:
+    """A new sample given a copy of a final set and of the work it was built
+    from (annotation_copy): its final set is built, by ``rule`` (None: the
+    sample's), nobody has it, and it is up to date with the copied work."""
+    await db.flush()
+    rule = rule or await effective_rule(db, sample)
+    sample.final_built_at = datetime.now(UTC)
+    sample.final_holder_id = None
+    sample.final_source = await _source(db, sample.id, await _rater_ids(db, sample), rule)
 
 
 async def _names(db: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:

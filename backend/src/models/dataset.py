@@ -1,7 +1,7 @@
 import enum
 import uuid
 
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, true
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, false, true
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -92,6 +92,21 @@ class Dataset(Base, IdMixin, TimestampMixin):
     # spacing in mm, whether its values are Hounsfield units, its default
     # window and presets, and the file's own grid. NULL for a video.
     scan_meta: Mapped[dict | None] = mapped_column(JSONB)
+    # A video made of clips of other videos of the workspace (clip_join):
+    # each clip, where it comes from and where it is in this video. NULL for
+    # an uploaded video.
+    made_from: Mapped[dict | None] = mapped_column(JSONB)
+    # Whether the sound of the uploaded video is to be kept, as chosen at
+    # upload. False for a scan and for videos uploaded before sound was kept.
+    keep_sound: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    # Whether the streams have a sound file beside them (video_pipeline,
+    # media_service.SOUND_FILE), which the editor plays in step with the
+    # pictures. Set by each processing run.
+    has_sound: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
 
     workspace = relationship("Workspace", back_populates="datasets")
     samples = relationship("Sample", back_populates="dataset", lazy="select")

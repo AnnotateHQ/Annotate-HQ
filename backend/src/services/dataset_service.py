@@ -155,6 +155,8 @@ def purge_dataset_files(dataset_id: str) -> None:
     don't block the event loop.
     """
     stored_upload.delete_uploads(dataset_id)
+    # The parts of a join of clips (clip_join) that a stopped worker left.
+    shutil.rmtree(os.path.join(settings.upload_dir, ".joining", dataset_id), ignore_errors=True)
     # HLS renditions and the thumbnail are in a per-dataset directory. Also
     # remove the side directories a rebuild uses until it swaps them in
     # (video_pipeline), in case a crash left one behind.

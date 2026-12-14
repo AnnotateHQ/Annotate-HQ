@@ -3,8 +3,24 @@ import type Hls from 'hls.js';
 import { useAnnotationStore } from './annotationStore';
 import { useEditorUIStore } from './editorUIStore';
 import { useToastStore } from '../toastStore';
-import { clipHolding, snapToClip, stepInClips, type Clip } from '@/lib/sampleClips';
+import {
+  clipHolding,
+  snapToClip,
+  stepInClips,
+  type Clip,
+  type ClipSource,
+} from '@/lib/sampleClips';
 import { isScanOpen } from './scanStore';
+import { localStore } from '@/lib/safeStorage';
+
+/** Where the person's sound settings are kept in the browser. */
+const SOUND_MUTED_NAME = 'editor.soundMuted';
+const SOUND_VOLUME_NAME = 'editor.soundVolume';
+
+function savedVolume(): number {
+  const v = Number(localStore.get(SOUND_VOLUME_NAME) ?? '1');
+  return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+}
 
 interface PlaybackState {
   datasetId: string | null;
@@ -51,6 +67,11 @@ interface PlaybackState {
    */
   clips: Clip[] | null;
   setClips: (clips: Clip[] | null) => void;
+  /** For the whole video of clips joined from other videos: where each clip
+   *  comes from (its video, and its frames there), in the order of `clips`.
+   *  null otherwise. */
+  clipSources: ClipSource[] | null;
+  setClipSources: (sources: ClipSource[] | null) => void;
   /** Advance by `steps` consecutive frames (negative = backward), whether or
    *  not a keyframe set is active, because an annotator on a sampled frame
    *  still needs to see what happens just before and after it. The exception
@@ -64,13 +85,6 @@ interface PlaybackState {
   stepSampled: (steps: number) => void;
   fps: number;
   setFps: (fps: number) => void;
-  /** Pictures shown per second while playing a video whose frame rate was
-   *  reduced at upload: its source's rate, so that playing it looks like the
-   *  source played (a 1 fps video of a 30 fps source shows 30 of its frames per
-   *  second), as a reduced-frame-rate sample plays. The frames are then shown
-   *  one after another, each a seek. Null for any other video. */
-  stepRate: number | null;
-  setStepRate: (rate: number | null) => void;
   isPlaying: boolean;
   setIsPlaying: (playing: boolean) => void;
   togglePlayback: () => void;
@@ -81,6 +95,19 @@ interface PlaybackState {
   pauseForJump: () => void;
   playbackSpeed: number;
   setPlaybackSpeed: (speed: number) => void;
+  /** Whether the video's sound plays beside the pictures (VideoPlayer): it has
+   *  some, the sound file has arrived, and playback is not frame by frame. */
+  soundAvailable: boolean;
+  setSoundAvailable: (v: boolean) => void;
+  /** Why the video has no sound (lib/soundNote), or null. */
+  noSound: string | null;
+  setNoSound: (v: string | null) => void;
+  /** The person's sound settings, kept in the browser for every video. */
+  soundMuted: boolean;
+  setSoundMuted: (v: boolean) => void;
+  /** 0 to 1. */
+  soundVolume: number;
+  setSoundVolume: (v: number) => void;
   videoElement: HTMLVideoElement | null;
   setVideoElement: (el: HTMLVideoElement | null) => void;
   /** The editor's hls.js instance (null with native HLS). Lets frame-capture
@@ -341,6 +368,8 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => ({
       if (JSON.stringify(clips) === JSON.stringify(s.clips)) return {};
       return { clips, currentFrame: clampFrame(s.currentFrame, { ...s, clips }) };
     }),
+  clipSources: null,
+  setClipSources: (clipSources) => set({ clipSources }),
   stepFrame: (steps) =>
     set((s) => {
       if (s.capturing) {
@@ -370,8 +399,6 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => ({
     }),
   fps: 30,
   setFps: (fps) => set({ fps }),
-  stepRate: null,
-  setStepRate: (stepRate) => set({ stepRate }),
   isPlaying: false,
   setIsPlaying: (playing) =>
     set((s) => {
@@ -430,6 +457,21 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => ({
   },
   playbackSpeed: 1,
   setPlaybackSpeed: (speed) => set({ playbackSpeed: speed }),
+  soundAvailable: false,
+  setSoundAvailable: (v) => set({ soundAvailable: v }),
+  noSound: null,
+  setNoSound: (v) => set({ noSound: v }),
+  soundMuted: localStore.get(SOUND_MUTED_NAME) === '1',
+  setSoundMuted: (v) => {
+    localStore.set(SOUND_MUTED_NAME, v ? '1' : '0');
+    set({ soundMuted: v });
+  },
+  soundVolume: savedVolume(),
+  setSoundVolume: (v) => {
+    const volume = Math.min(1, Math.max(0, v));
+    localStore.set(SOUND_VOLUME_NAME, String(volume));
+    set({ soundVolume: volume });
+  },
   videoElement: null,
   setVideoElement: (el) => set({ videoElement: el }),
   hlsInstance: null,
@@ -453,6 +495,7 @@ export const usePlaybackStore = create<PlaybackState>((set, get) => ({
     s.setFrameRange(0, null);
     s.setKeyframes(null);
     s.setClips(null);
+    s.setClipSources(null);
     s.setCurrentFrame(0);
     s.setIsPlaying(false);
   },

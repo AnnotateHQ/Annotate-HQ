@@ -4,14 +4,12 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import DatasetsPage from './DatasetsPage';
 import { useUploadStore } from '@/stores/uploadStore';
-import { flushPending } from '../../test/render';
 
 const { api } = vi.hoisted(() => ({
   api: {
     fetchWorkspace: vi.fn(),
     deleteWorkspace: vi.fn(),
     fetchDatasets: vi.fn(),
-    createDataset: vi.fn(),
     fetchOrganization: vi.fn(),
     fetchOrganizations: vi.fn(),
   },
@@ -22,7 +20,6 @@ vi.mock('@/api/workspaces', () => ({
 }));
 vi.mock('@/api/datasets', () => ({
   fetchDatasets: api.fetchDatasets,
-  createDataset: api.createDataset,
 }));
 vi.mock('@/api/organizations', () => ({
   fetchOrganization: api.fetchOrganization,
@@ -95,7 +92,7 @@ beforeEach(() => {
 });
 
 // Annotators cannot create datasets, so an empty workspace tells them who
-// creates them instead of "Create a dataset and upload a video".
+// creates them. A manager has the Upload button and needs no line.
 describe('an empty workspace', () => {
   it('tells an annotator who creates the datasets, not to create one', async () => {
     api.fetchOrganization.mockResolvedValue({
@@ -107,16 +104,17 @@ describe('an empty workspace', () => {
     api.fetchDatasets.mockResolvedValue([]);
     renderPage();
     expect(await screen.findByText('No datasets yet')).toBeInTheDocument();
-    expect(screen.queryByText(/^Create a dataset/)).not.toBeInTheDocument();
     expect(
       screen.getByText('Datasets appear here once an owner, admin or manager creates them.'),
     ).toBeInTheDocument();
   });
 
-  it('still tells a manager to create one', async () => {
+  it('gives a manager the Upload button and no line', async () => {
     api.fetchDatasets.mockResolvedValue([]);
     renderPage();
-    expect(await screen.findByText(/^Create a dataset/)).toBeInTheDocument();
+    expect(await screen.findByText('No datasets yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload videos' })).toBeInTheDocument();
+    expect(screen.queryByText(/Datasets appear here/)).not.toBeInTheDocument();
   });
 });
 
@@ -130,6 +128,37 @@ describe('DatasetsPage cards', () => {
     expect(await screen.findByText('uploading 45%')).toBeInTheDocument();
     // The other dataset has nothing on its way.
     expect(screen.getByText('pending')).toBeInTheDocument();
+  });
+
+  // A folder of videos sends more files than the server takes in a minute: a
+  // file refused for that waits and is sent again, and says so.
+  it('says when an upload waits for its turn, failed, or how far processing is', async () => {
+    useUploadStore.setState({
+      sending: { 'ds-a': { fileName: 'a.mp4', progress: 0, waiting: true } },
+      failed: { 'ds-b': 'Too many uploads in the last minute.' },
+    });
+    api.fetchDatasets.mockResolvedValue([
+      dataset('ds-a', 'Video A', 'pending'),
+      dataset('ds-b', 'Video B', 'pending'),
+      { ...dataset('ds-c', 'Video C', 'processing'), processing_progress: 0.42 },
+    ]);
+    renderPage();
+    expect(await screen.findByText('waiting to upload')).toBeInTheDocument();
+    expect(screen.getByText('upload failed')).toBeInTheDocument();
+    expect(screen.getByText('processing 42%')).toBeInTheDocument();
+  });
+
+  it('says a video made of clips is joining them while the server makes it', async () => {
+    api.fetchDatasets.mockResolvedValue([
+      {
+        ...dataset('ds-j', 'Smoke clips', 'uploading'),
+        made_from: { event: 'Smoke', fps: 25, width: 640, height: 360, parts: [] },
+      },
+      dataset('ds-u', 'Uploaded', 'uploading'),
+    ]);
+    renderPage();
+    expect(await screen.findByText('joining clips')).toBeInTheDocument();
+    expect(screen.getByText('uploading')).toBeInTheDocument();
   });
 
   // The page lists datasets with a search box only, no buttons by status.
@@ -177,12 +206,12 @@ describe('DatasetsPage cards', () => {
 
 /**
  * A deep link to a workspace that cannot be opened shows a problem page, not a
- * fake empty workspace with "No datasets yet" and a New dataset button. A
+ * fake empty workspace with "No datasets yet" and an upload button. A
  * workspace opened under another organization's address moves to its own
  * organization.
  */
 describe('a workspace address that does not fit', () => {
-  it.each([403, 404, 422])('says so for a %s, with no create button', async (status) => {
+  it.each([403, 404, 422])('says so for a %s, with no upload button', async (status) => {
     api.fetchWorkspace.mockRejectedValue({ response: { status } });
     api.fetchDatasets.mockRejectedValue({ response: { status } });
     renderPage();
@@ -190,7 +219,7 @@ describe('a workspace address that does not fit', () => {
       await screen.findByText('This workspace does not exist or you do not have access to it.'),
     ).toBeInTheDocument();
     expect(screen.queryByText('No datasets yet')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /new dataset/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /upload/i })).not.toBeInTheDocument();
     // A way back: to the organization, which did open, and home.
     expect(screen.getByRole('link', { name: 'Back to Org Alpha' })).toHaveAttribute(
       'href',
@@ -221,35 +250,31 @@ describe('a workspace address that does not fit', () => {
   });
 });
 
-/** A double click on Create (0 ms apart) makes one dataset, not two or three. */
-describe('creating a dataset', () => {
-  // Enter in a field submits the dialog, like clicking Create.
-  it('Enter in a box creates it', async () => {
-    api.createDataset.mockImplementation(() => new Promise(() => {}));
+describe('the workspace header', () => {
+  // Labels, AI Models and Insights are in the sidebar, so the header does not repeat them.
+  it('has the workspace actions and Upload, and no page links', async () => {
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /new dataset/i }));
-    fireEvent.change(screen.getByLabelText('Dataset name'), { target: { value: 'Run 2' } });
-    fireEvent.keyDown(screen.getByLabelText('Description (optional)'), { key: 'Enter' });
-    await waitFor(() => expect(api.createDataset).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('button', { name: 'Workspace actions' })).toBeInTheDocument();
+    for (const name of [/Insights/, /AI Models/, /Labels/])
+      expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create clips' })).not.toBeInTheDocument();
+    // Datasets are made by uploading: there is no New dataset, and Upload is the main button.
+    expect(screen.queryByRole('button', { name: /new dataset/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload videos' })).toHaveClass('btn-primary');
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Create clips' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
 
-  it('sends one request for a double click', async () => {
-    let answer: (d: unknown) => void = () => {};
-    api.createDataset.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  it('has no workspace actions for an annotator', async () => {
+    api.fetchOrganization.mockResolvedValue({
+      id: 'o1',
+      slug: 'org-a',
+      name: 'Org Alpha',
+      my_role: 'annotator',
+    });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /new dataset/i }));
-    fireEvent.change(screen.getByLabelText('Dataset name'), { target: { value: 'Run 2' } });
-    expect(screen.getByText('One video per dataset.')).toBeInTheDocument();
-    const create = screen.getByRole('button', { name: 'Create dataset' });
-    fireEvent.click(create);
-    fireEvent.click(create);
-    fireEvent.click(create);
-    await waitFor(() => expect(api.createDataset).toHaveBeenCalled());
-    await flushPending();
-    expect(api.createDataset).toHaveBeenCalledTimes(1);
-    answer(dataset('ds-c', 'Run 2', 'pending'));
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Create dataset' })).not.toBeInTheDocument(),
-    );
+    expect(await screen.findByText('Video A')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Workspace actions' })).not.toBeInTheDocument();
   });
 });

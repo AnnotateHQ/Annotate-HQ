@@ -45,6 +45,47 @@ describe('uploadStore', () => {
     useUploadStore.setState({ sending: {}, failed: {}, interrupted: {} });
   });
 
+  it('waits as long as the server says when refused for too many uploads, then sends again', async () => {
+    vi.useFakeTimers();
+    try {
+      const tooMany = {
+        response: { status: 429, headers: { 'retry-after': '60' }, data: { detail: 'x' } },
+      };
+      vi.mocked(uploadVideo).mockRejectedValueOnce(tooMany).mockResolvedValueOnce(undefined);
+      const done = useUploadStore.getState().send('ds-w', video(), '720p', null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useUploadStore.getState().sending['ds-w']).toMatchObject({ waiting: true });
+      expect(uploadVideo).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(uploadVideo).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await done;
+      expect(uploadVideo).toHaveBeenCalledTimes(2);
+      expect(useUploadStore.getState().sending['ds-w']).toBeUndefined();
+      expect(useUploadStore.getState().failed['ds-w']).toBeUndefined();
+      expect(useUploadStore.getState().ended['ds-w']?.fileName).toBe('clip.mp4');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops waiting at once when a refused upload is cancelled', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(uploadVideo).mockRejectedValueOnce({
+        response: { status: 429, headers: {}, data: {} },
+      });
+      const done = useUploadStore.getState().send('ds-c', video(), '720p', null);
+      await vi.advanceTimersByTimeAsync(0);
+      useUploadStore.getState().cancel('ds-c');
+      await expect(done).rejects.toBeInstanceOf(UploadStopped);
+      expect(uploadVideo).toHaveBeenCalledTimes(1);
+      expect(useUploadStore.getState().sending['ds-c']).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lists an upload with its progress while it sends, and drops it once done', async () => {
     const ctl = controlledUpload();
     const done = useUploadStore.getState().send('ds-1', video(), '720p', null);
@@ -75,6 +116,23 @@ describe('uploadStore', () => {
     expect(useUploadStore.getState().sending).not.toBe(before);
     ctl.finish();
     await done;
+  });
+
+  it('takes a waiting file off the list when it is cancelled or the session ends', () => {
+    const { enqueue, cancel, stopAll } = useUploadStore.getState();
+    enqueue('ds-1', 'a.mp4');
+    enqueue('ds-2', 'b.mp4');
+    enqueue('ds-3', 'c.mp4');
+    // The browser asks before the tab is closed: the waiting files would not be sent.
+    expect(asksBeforeLeaving()).toBe(true);
+    cancel('ds-2');
+    expect(useUploadStore.getState().queued).toEqual({
+      'ds-1': { fileName: 'a.mp4' },
+      'ds-3': { fileName: 'c.mp4' },
+    });
+    stopAll();
+    expect(useUploadStore.getState().queued).toEqual({});
+    expect(asksBeforeLeaving()).toBe(false);
   });
 
   it('keeps the reason of a failed upload, until the next attempt there', async () => {
@@ -206,6 +264,19 @@ describe('an upload cut off by the session ending elsewhere', () => {
     useUploadStore.setState({ sending: {}, failed: {}, interrupted: {} });
     useToastStore.setState({ toasts: [] });
     useAuthStore.setState({ status: 'authenticated', accessToken: 't', user: me, lostUser: null });
+  });
+
+  it('counts the files still waiting for their turn as interrupted too', async () => {
+    stoppable();
+    const sent = useUploadStore.getState().send('ds-a', video(), '720p', null);
+    useUploadStore.getState().enqueue('ds-b', 'next.mp4');
+    useAuthStore.getState().endSession();
+    await expect(sent).rejects.toBeInstanceOf(UploadStopped);
+    expect(useUploadStore.getState().interrupted).toEqual({
+      'ds-a': 'clip.mp4',
+      'ds-b': 'next.mp4',
+    });
+    expect(useUploadStore.getState().queued).toEqual({});
   });
 
   it('is reported once the same user signs in again, and the panel keeps showing it', async () => {

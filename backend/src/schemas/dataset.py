@@ -69,6 +69,16 @@ class DatasetResponse(BaseModel):
     #: A scan's description (size, spacing in mm, Hounsfield or not, default
     #: window and presets): what the viewer needs besides the voxels.
     scan_meta: dict | None = None
+    #: For a video made of clips of other videos (clip_join): the event, the
+    #: frame rate and size, and each clip ("parts"): its video, its first and
+    #: last frame there, and its first frame and number of frames here.
+    made_from: dict | None = None
+    #: Whether the video has a sound file beside its streams, which the editor
+    #: plays in step with the pictures (GET /media/{id}/sound).
+    has_sound: bool = False
+    #: Whether the sound was to be kept, as chosen at upload; False for a scan
+    #: and for videos uploaded before sound was kept.
+    keep_sound: bool = False
     #: Identifies the uploaded file (the token in its stored name). Set only in
     #: the single-dataset response. It stays the same for a quality change and
     #: is new for every upload. An open editor compares it before saving,

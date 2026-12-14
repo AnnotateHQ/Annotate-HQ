@@ -8,6 +8,7 @@ import { TRAINING_SOURCES, TRAINING_SOURCE_HELP } from '../../lib/trainingSource
 import { FINETUNE_SIZE_HELP, FINETUNE_SIZE_NAME } from '../../lib/finetuneSize';
 import { useFrameNaming } from '@/lib/frameNaming';
 import { extractErrorMessage } from '@/lib/apiErrors';
+import ClipsFromNote from './ClipsFromNote';
 
 interface Props {
   form: WorkspaceSam2Form;
@@ -182,6 +183,7 @@ export default function WorkspaceSam2Fields({ form, shapeLabels, formId }: Props
                     {s.note && (
                       <span className="block whitespace-pre-line text-amber-600">{s.note}</span>
                     )}
+                    <ClipsFromNote from={s.clipsFrom} />
                   </span>
                   <span className="shrink-0 text-slate-400">
                     {s.sourceTag} · {s.exampleCount} ex.

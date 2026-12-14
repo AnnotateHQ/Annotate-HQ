@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { Point } from '@/lib/geometry';
 import { isOwnAnnotation } from '@/lib/annotationOwnership';
-import type { Clip } from '@/lib/sampleClips';
+import { mergedClips, type Clip } from '@/lib/sampleClips';
 import { MAX_ANNOTATIONS_PER_PERSON, RANGE_OVER_LIMIT } from '@/lib/saveLimits';
 import { SHAPE_TEXT_MAX, shapesOfObject, withText } from '@/lib/shapeText';
 import { useAuthStore } from '../authStore';
@@ -338,13 +338,41 @@ export function tagSpan(a: EditorAnnotation): [number, number] {
 /** The frame stretches some tags cover, in order, with stretches that overlap
  *  or touch merged into one. */
 export function tagStretches(tags: EditorAnnotation[]): [number, number][] {
+  return mergedClips(tags.map(tagSpan));
+}
+
+/** The video stretches that tags on a sample of sampled frames (such as one
+ *  at 1 fps) stand for. A sampled frame stands for the video up to the next
+ *  one, so tags on neighbouring sampled frames make one stretch, which ends
+ *  just before the next sampled frame, or at `end` after the last one. */
+export function sampledTagStretches(
+  tags: EditorAnnotation[],
+  frames: number[],
+  end: number,
+): [number, number][] {
+  const tagged = tagStretches(tags);
+  const sorted = [...frames].sort((a, b) => a - b);
   const out: [number, number][] = [];
-  for (const [s, e] of tags.map(tagSpan).sort((a, b) => a[0] - b[0])) {
-    const last = out[out.length - 1];
-    if (last && s <= last[1] + 1) last[1] = Math.max(last[1], e);
-    else out.push([s, e]);
+  const holding = new Set<number>();
+  let at = 0;
+  let start: number | null = null;
+  for (const f of sorted) {
+    while (at < tagged.length && tagged[at]![1] < f) at++;
+    const inTag = at < tagged.length && tagged[at]![0] <= f;
+    if (inTag) holding.add(at);
+    if (inTag && start === null) start = f;
+    else if (!inTag && start !== null) {
+      out.push([start, f - 1]);
+      start = null;
+    }
   }
-  return out;
+  if (start !== null) {
+    // Before the video's length is known, the stretch ends at its last frame.
+    const last = Number.isFinite(end) ? end : sorted[sorted.length - 1]!;
+    out.push([start, Math.max(start, last)]);
+  }
+  // A tag on no sampled frame, such as one imported, keeps its own frames.
+  return mergedClips([...out, ...tagged.filter((_, i) => !holding.has(i))]);
 }
 
 /** The frames of [lo, hi] that no `covered` span includes, as stretches of

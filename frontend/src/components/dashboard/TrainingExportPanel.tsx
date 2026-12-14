@@ -20,6 +20,7 @@ import {
   type MarkedSample,
   type TrainingExport,
 } from '../../api/trainingExports';
+import type { ClipSource } from '../../api/ai';
 import { TRAINING_SOURCES, TRAINING_SOURCE_HELP, sourceTag } from '../../lib/trainingSource';
 import { namingFor } from '../../lib/frameNaming';
 import { formatNumber } from '../../lib/formatNumber';
@@ -27,6 +28,7 @@ import { fileSize } from '../../lib/fileSize';
 import { extractErrorMessage } from '../../lib/apiErrors';
 import { fetchLabelSamples, type SampleFrames } from '../../lib/finetuneCapture';
 import { mergeLabelSamples, namesInWords } from '../../lib/yoloTraining';
+import ClipsFromNote from './ClipsFromNote';
 import {
   ALL_FRAMES,
   FRAME_PICK_MAX,
@@ -66,6 +68,8 @@ interface ExportSample {
   texts: number;
   sourceTag: string;
   note: string | null;
+  /** For a video joined from clips, the videos its clips come from. */
+  clipsFrom: ClipSource[];
 }
 
 /** What a choice gives, when events or text are exported too. */
@@ -112,6 +116,7 @@ function mergeExportSamples(perLabel: SampleFrames[][], marked: MarkedSample[]):
       texts: 0,
       sourceTag: s.sourceTag,
       note: s.note,
+      clipsFrom: s.clipsFrom ?? [],
     });
   }
   for (const m of marked) {
@@ -129,6 +134,7 @@ function mergeExportSamples(perLabel: SampleFrames[][], marked: MarkedSample[]):
         texts: 0,
         sourceTag: '',
         note: null,
+        clipsFrom: m.clips_from ?? [],
       };
       out.set(m.sample_id, row);
     }
@@ -527,6 +533,7 @@ export default function TrainingExportPanel({
                               {s.note}
                             </span>
                           )}
+                          <ClipsFromNote from={s.clipsFrom} />
                         </span>
                         <span className="ml-auto shrink-0 text-slate-400">
                           {s.sourceTag ? `${s.sourceTag} · ` : ''}

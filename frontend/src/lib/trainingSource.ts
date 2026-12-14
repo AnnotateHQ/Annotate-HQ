@@ -24,6 +24,37 @@ export const TRAINING_SOURCE_HELP: Record<TrainingSource, string> = {
   person: 'Only the shapes one person drew.',
 };
 
+/** The same choices for event tags (slice marks on a CT scan), as Create clips
+ *  on the workspace page offers them. `tags` is 'tags' or 'slice marks'. */
+export function tagSources(tags: string): { value: TrainingSource; label: string }[] {
+  return TRAINING_SOURCES.map((o) =>
+    o.value === 'all' ? { ...o, label: `Every annotator’s ${tags}` } : o,
+  );
+}
+
+/** What a choice does for tags, in a sentence, shown under it. */
+export function tagSourceHelp(source: TrainingSource, tags: string): string {
+  switch (source) {
+    case 'auto':
+      return (
+        'For each sample: its final set if it has one. If not, the final set its rule would ' +
+        'build (the workspace’s, unless the sample has its own). If nobody annotated it, your ' +
+        `own ${tags}.`
+      );
+    case 'all':
+      return (
+        `Each annotator’s ${tags}. A reviewer’s correction replaces what it corrects; ` +
+        `rejected ${tags} are left out.`
+      );
+    case 'mine':
+      return `Only the ${tags} you made.`;
+    case 'person':
+      return `Only the ${tags} one person made.`;
+    default:
+      return TRAINING_SOURCE_HELP[source];
+  }
+}
+
 interface Sourced {
   source: SampleLayer;
   layers: number | null;

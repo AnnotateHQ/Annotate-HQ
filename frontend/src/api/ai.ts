@@ -31,6 +31,7 @@ export {
   finetuneRunningHere,
   finetuneStatusGivesUp,
   finishTraining,
+  type ClipSource,
   type CurrentTraining,
   type TrainingPerson,
   type SampleLayer,

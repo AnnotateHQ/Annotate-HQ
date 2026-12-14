@@ -101,32 +101,46 @@ class TestVerdict:
         assert v["primary_test"] is None
 
     def test_propagation_takes_priority_over_prompted(self):
-        prompted = fe.summarize([0.5], [0.9])  # the prompted test favours the fine-tune
-        propagation = fe.summarize([0.8], [0.5])  # the propagation test favours base
+        prompted = fe.summarize([0.5] * 5, [0.9] * 5)  # the prompted test favours the fine-tune
+        propagation = fe.summarize([0.8] * 5, [0.5] * 5)  # the propagation test favours base
         v = fe.verdict(prompted, propagation)
         assert v["primary_test"] == "propagation"
         assert v["beats_base"] is False  # decided by propagation
         assert "Base SAM2 is better" in v["headline"]
 
     def test_falls_back_to_prompted_without_clip(self):
-        prompted = fe.summarize([0.5, 0.5], [0.8, 0.9])
+        prompted = fe.summarize([0.5] * 5, [0.8, 0.9, 0.8, 0.9, 0.8])
         v = fe.verdict(prompted, None)
         assert v["primary_test"] == "prompted"
         assert v["beats_base"] is True
 
     def test_small_gain_is_too_close_to_call(self):
         # +0.005 mean delta, below the 0.01 margin => not an improvement.
-        propagation = fe.summarize([0.700, 0.700], [0.705, 0.705])
+        propagation = fe.summarize([0.700] * 5, [0.705] * 5)
         v = fe.verdict(None, propagation)
         assert v["beats_base"] is False
         assert "Too close to call" in v["headline"]
 
     def test_clear_win_requires_both_margin_and_win_rate(self):
         # Big average gain but base wins most frames (one outlier lifts the mean).
-        propagation = fe.summarize([0.6, 0.6, 0.6], [0.55, 0.55, 0.95])
-        # mean base 0.6, mean ft ~0.683 (+0.083) but win_rate 1/3 < 0.5
+        propagation = fe.summarize([0.6] * 5, [0.55, 0.55, 0.55, 0.95, 0.95])
+        # mean base 0.6, mean ft 0.71 (+0.11) but win_rate 2/5 < 0.5
         v = fe.verdict(None, propagation)
         assert v["beats_base"] is False
-        # Reported as a mixed result, not "too close to call" next to +8 points.
+        # Reported as a mixed result, not "too close to call" next to +11 points.
         assert "Mixed result" in v["headline"]
-        assert "better on only 1 of 3 frames" in v["headline"]
+        assert "better on only 2 of 5 frames" in v["headline"]
+
+    def test_too_few_frames_give_no_verdict(self):
+        # A clear gain on 4 frames is not called a win: too few to tell, as the
+        # model list's badge says.
+        prompted = fe.summarize([0.5] * 4, [0.9] * 4)
+        v = fe.verdict(prompted, None)
+        assert v["beats_base"] is False
+        assert v["recommended"] is False
+        assert v["primary_test"] == "prompted"
+        assert (
+            v["headline"] == "Checked on 4 frames only: too few to tell whether it beats base SAM2."
+        )
+        one = fe.verdict(None, fe.summarize([0.5], [0.9]))
+        assert one["headline"].startswith("Checked on 1 frame only:")

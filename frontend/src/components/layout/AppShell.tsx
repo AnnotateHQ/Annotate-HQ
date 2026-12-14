@@ -97,7 +97,7 @@ export default function AppShell() {
     if (!orgGone || !org) return;
     void navigate('/', { replace: true });
     forgetOrganization(queryClient, org);
-    // The action that revealed the deletion (for example New dataset's Create) has just shown
+    // The action that revealed the deletion (for example an upload) has just shown
     // a misleading "Workspace not found" error, so that toast is removed.
     const { toasts, remove, add } = useToastStore.getState();
     for (const t of toasts) {

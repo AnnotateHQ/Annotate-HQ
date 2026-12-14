@@ -20,6 +20,8 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './e2e',
+  // The workflow suite needs the AI services: playwright.workflows.config.ts.
+  testIgnore: '**/workflows/**',
   // One shared login for the whole run; see e2e/global-setup.ts.
   globalSetup: './e2e/global-setup.ts',
   // Removes any organization a failed spec left behind, so repeated runs do

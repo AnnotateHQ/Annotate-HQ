@@ -94,13 +94,18 @@ async def test_adding_members_has_a_budget_of_its_own(monkeypatch):
     await rl.dispatch(req("POST", f"/api/media/{uuid.uuid4()}/upload"), _ok)
     await rl.dispatch(req("GET", f"/api/exports/sample/{uuid.uuid4()}/coco"), _ok)
     await rl.dispatch(req("GET", f"/api/tracking/samples/{uuid.uuid4()}/export"), _ok)
+    await rl.dispatch(req("POST", f"/api/media/{uuid.uuid4()}/reprocess"), _ok)
     assert keys[0].endswith(":members")
     assert rl.member_add_rpm == 20
     # Exports have a budget of their own too: a manager downloading a few
     # exports must not delay an upload, nor the other way round.
     assert keys[1].endswith(":exports")
     assert rl.export_rpm == 30
-    assert keys[2].endswith(":heavy")
+    # Uploads too: a folder of videos uploads one file after the other.
+    assert keys[2].endswith(":uploads")
+    assert rl.upload_rpm == 30
+    assert keys[5].endswith(":heavy")
+    assert rl.heavy_rpm == 6
     # One sample's COCO is cheap: it uses the general budget.
     assert keys[3] == "rl:203.0.113.7"
     # A whole video's tracked shapes are not.
@@ -229,8 +234,9 @@ async def test_the_limits_are_sixty_failed_sign_ins_and_three_hundred_requests()
 
 
 async def test_a_refused_upload_says_how_long_to_wait(monkeypatch):
-    """Uploads and reprocessing share a small budget, so a manager filling
-    several datasets meets it: the refusal says what and how long to wait."""
+    """A refused upload says what and how long to wait (the browser waits that
+    long and sends the file again), and does not take from the reprocessing
+    budget."""
     import json
 
     from starlette.responses import Response
@@ -238,7 +244,7 @@ async def test_a_refused_upload_says_how_long_to_wait(monkeypatch):
     from src.middleware import RateLimitMiddleware
 
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
-    rl = RateLimitMiddleware(app=None, heavy_rpm=2)
+    rl = RateLimitMiddleware(app=None, upload_rpm=2, heavy_rpm=1)
     rl._redis = _CountingRedis()
 
     def upload():
@@ -260,6 +266,16 @@ async def test_a_refused_upload_says_how_long_to_wait(monkeypatch):
     refused = await rl.dispatch(upload(), ok)
     assert refused.status_code == 429
     assert json.loads(bytes(refused.body))["detail"] == (
-        "Too many uploads and reprocessing requests in the last minute. Try again in a minute."
+        "Too many uploads in the last minute. Try again in a minute."
     )
     assert refused.headers["Retry-After"] == "60"
+    reprocess = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/media/{uuid.uuid4()}/reprocess",
+            "headers": [],
+            "client": ("203.0.113.9", 1234),
+        }
+    )
+    assert (await rl.dispatch(reprocess, ok)).status_code == 200

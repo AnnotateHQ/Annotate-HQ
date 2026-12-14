@@ -57,6 +57,9 @@ export async function createSample(
     clips?: [number, number][];
     /** The event the clips were tagged with. */
     event?: string;
+    /** For a sample of clips: the sample of the same video whose annotations
+     *  inside the clips it starts with. */
+    copy_from?: string;
   },
 ): Promise<Sample> {
   const res = await api.post<Sample>('/samples', data, {

@@ -1,4 +1,5 @@
 import type {
+  ClipSource,
   DetectorFrame,
   DetectorJob,
   DetectorModel,
@@ -88,6 +89,8 @@ export interface YoloSample extends YoloVideo {
   provenance: string;
   /** A note on the labels' examples here, such as why a label has none (else null). */
   note: string | null;
+  /** For a video joined from clips, the videos its clips come from. */
+  clipsFrom?: ClipSource[];
 }
 
 const joinUnique = (parts: string[]) => [...new Set(parts)].join(', ');
@@ -118,6 +121,7 @@ export function mergeLabelSamples(perLabel: SampleFrames[][]): YoloSample[] {
           sourceTag: '',
           provenance: '',
           note: null,
+          clipsFrom: s.clipsFrom ?? [],
           tags: [],
           provs: [],
           notes: [],
@@ -177,10 +181,15 @@ export function neverShownWords(names: string[]): string {
 
 /** Folds samples into one capture job per video, as SAM2's training does: the
  *  off-screen player loads each video once, and a frame two samples share is
- *  one picture with both samples' objects. */
+ *  one picture with both samples' objects. An object of the same label with
+ *  the same outlines as one of another sample on that frame is a copy (a
+ *  sample of clips starts with the annotations of the sample it was made
+ *  from), so it is taken once: the picture does not get the box twice. */
 export function foldYoloVideos(samples: YoloVideo[]): YoloVideo[] {
   const byDataset = new Map<string, YoloVideo>();
-  for (const s of samples) {
+  // video -> frame -> label and outlines -> the sample that gave them
+  const seenIn = new Map<string, Map<number, Map<string, number>>>();
+  for (const [i, s] of samples.entries()) {
     let v = byDataset.get(s.datasetId);
     if (!v) {
       v = {
@@ -191,8 +200,20 @@ export function foldYoloVideos(samples: YoloVideo[]): YoloVideo[] {
       };
       byDataset.set(s.datasetId, v);
     }
+    let video = seenIn.get(s.datasetId);
+    if (!video) seenIn.set(s.datasetId, (video = new Map<number, Map<string, number>>()));
     for (const [frame, objects] of s.framesByNumber) {
-      v.framesByNumber.set(frame, [...(v.framesByNumber.get(frame) ?? []), ...objects]);
+      let seen = video.get(frame);
+      if (!seen) video.set(frame, (seen = new Map<string, number>()));
+      const kept: YoloObject[] = [];
+      for (const o of objects) {
+        const shape = JSON.stringify([o.cls, o.polygons]);
+        const from = seen.get(shape);
+        if (from !== undefined && from !== i) continue;
+        seen.set(shape, i);
+        kept.push(o);
+      }
+      v.framesByNumber.set(frame, [...(v.framesByNumber.get(frame) ?? []), ...kept]);
     }
   }
   return [...byDataset.values()];

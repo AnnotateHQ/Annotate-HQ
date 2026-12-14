@@ -1,5 +1,6 @@
 import client from './client';
 import type { OverlapRule } from './finalSet';
+import type { ClipSource } from './aiTraining';
 
 /** What a training export takes its shapes from (as a fine-tune; see lib/trainingSource). */
 export type ExportSource = 'auto' | 'final' | 'all' | 'mine';
@@ -94,6 +95,8 @@ export interface MarkedSample {
    *  ascending and apart, since a long video has millions of frames. */
   runs: FrameRun[];
   note: string | null;
+  /** For a video joined from clips, the videos its clips come from. */
+  clips_from?: ClipSource[];
 }
 
 export async function listMarkedSamples(

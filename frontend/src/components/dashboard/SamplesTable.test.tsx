@@ -59,6 +59,61 @@ function renderTable(over: Record<string, unknown> = {}) {
 describe('SamplesTable', () => {
   beforeEach(() => useAuthStore.setState({ user: { id: 'me' } as never }));
 
+  // A sample of clips reads like the others: how many clips, the frame rate,
+  // the time logged and the annotations, with the frames in its hover text.
+  it('gives a sample of clips its count, frame rate, time and annotations', () => {
+    renderTable({
+      fps: 25,
+      samples: [
+        makeSample({
+          sample_type: 'clips',
+          keyframes: {
+            clips: [
+              [0, 99],
+              [200, 249],
+            ],
+            event: 'Bleeding',
+          },
+          time_spent_seconds: 125,
+          annotation_counts: { polygon: 3, tag: 2 },
+        }),
+      ],
+    });
+    const count = screen.getByText('2 clips');
+    expect(count).toHaveAttribute('title', 'Bleeding: 2 clips, 150 frames');
+    const line = count.parentElement!.textContent;
+    expect(line).toBe('2 clips·25 fps·2m 5s logged·5 ann.');
+    expect(line).not.toContain('frames');
+  });
+
+  // Clips of a 1 fps sample: how many clips, then the rate it keeps.
+  it('gives a sample of clips at a reduced rate its count and its rate', () => {
+    renderTable({
+      fps: 30,
+      samples: [
+        makeSample({
+          sample_type: 'reduced_fps',
+          start_frame: 60,
+          end_frame: 299,
+          keyframes: {
+            mode: 'stride',
+            fps: 1,
+            stride: 30,
+            frames: [60, 90, 270],
+            clips: [
+              [60, 119],
+              [270, 299],
+            ],
+            event: 'Bleeding',
+          },
+        }),
+      ],
+    });
+    const count = screen.getByText('2 clips');
+    expect(count).toHaveAttribute('title', 'Bleeding: 2 clips, 90 frames');
+    expect(count.parentElement!.textContent).toMatch(/^2 clips·1 fps·/);
+  });
+
   it('says which status filter is chosen, not by colour alone', () => {
     renderTable();
     const all = screen.getByRole('button', { name: 'All' });

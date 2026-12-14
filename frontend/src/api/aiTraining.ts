@@ -364,6 +364,12 @@ export type TrainingSource = 'auto' | 'final' | 'all' | 'mine' | 'person';
 export type SampleLayer = Exclude<TrainingSource, 'auto'> | 'rule';
 
 /** One sample's training objects, and the layer they came from. */
+/** A video the clips of a joined video come from (as named when it was joined). */
+export interface ClipSource {
+  id: string;
+  name: string;
+}
+
 export interface TrainingSampleExamples {
   sample_id: string;
   sample_name: string;
@@ -383,6 +389,8 @@ export interface TrainingSampleExamples {
    *  request returns this for a 'rule' layer, leaving the costly part for
    *  when training starts. */
   pending?: boolean;
+  /** For a video joined from clips, the videos its clips come from. */
+  clips_from?: ClipSource[];
   /** Per frame, one entry per object (one training mask), in video pixels. */
   frames: { frame: number; objects: { key: string; polygons: [number, number][][] }[] }[];
 }

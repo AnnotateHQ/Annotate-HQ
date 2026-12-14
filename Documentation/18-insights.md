@@ -28,11 +28,22 @@ Each sample is read from one layer:
 
 - its final set, when it has one;
 - else the work of its one annotator. A sample that one person drew on (a manager annotating alone,
-  for example) counts as annotated by that person.
+  for example) counts as annotated by that person;
+- else what its annotators agree on: their work combined by the sample's rule (the workspace's,
+  unless the sample has its own), as its final set would be built, without storing anything.
+  Counting each annotator's events would count every event several times.
 
-A sample that several people annotated, with no final set yet, is left out: counting each
-annotator's events would count every event several times. **Excluded samples** at the bottom of the
-page lists these samples with the reason.
+The annotators are the people assigned to annotate the sample who have drawn on it, as for its
+final set. When nobody is assigned, whoever drew on it is counted. **Create clips** reads the
+same layer by default.
+
+A sample too large to combine, or one left when the time for combining has run out, is left out.
+**Samples not counted** at the bottom of the page lists these samples with the reason.
+
+A sample of clips, and a video joined from clips, start with a copy of the annotations in their
+clips. Each sample is read on its own, so an event that is in a sample, in a sample of its clips
+and in a joined video is counted in each of the three. The dataset filter at the top limits the
+page to one video.
 
 ## Event
 
@@ -49,16 +60,14 @@ sample, event, first and last frame, seconds, layer), and **Objects by event (CS
 
 - **Durations** are the event's frames, first and last included, at the video's frame rate.
   Under 10 seconds they are given to a tenth of a second (a hundredth under 0.1 s).
-- On a sample at a **reduced frame rate**, Events mode tags each kept frame on its own. Each kept
-  frame stands for the video up to the next kept frame, and the tags of one label on kept frames
-  one after the other are one event. At 1 fps, 200 tagged frames in a row are one event of
-  200 seconds.
-- On a video, the tags of one label that follow one another with **no other event between
-  them** are one event, from the first tag to the last. A video tagged every 30th frame has its
-  phases as events, not hundreds of events one frame long. An event of another label on the same
-  frames, as when two labels run side by side, does not split them.
-- On a CT scan, marks of one label that touch or overlap are one slice mark, but marks with an
-  unmarked slice between them stay apart: a slice left unmarked is a slice without the finding.
+- On a sample of **kept frames** (a reduced frame rate, or random or evenly spaced frames of a
+  video), Events mode tags each kept frame on its own. Each kept frame stands for the video up to
+  the next kept frame, and the tags of one label on kept frames one after the other are one
+  event. At 1 fps, 200 tagged frames in a row are one event of 200 seconds; on every 10th frame
+  of a 25 fps video, frames 30, 40 and 50 tagged are one event from 30 to 59, 1.2 seconds.
+- The tags of one label that touch or overlap are one event (on a CT scan, one slice mark). A
+  frame, or a slice, without the tag between two tags ends the event: tags on frames 60 to 79 and
+  300 to 319 are two events.
 - **Objects per event** are counted among the frames inside the event that have at least one
   shape, so a video annotated at one frame per second is measured on those annotated frames only.
   An event with no frames with shapes is not in this table.
@@ -79,6 +88,7 @@ per stretch (video, sample, object, first and last frame, seconds, layer).
 - **A stretch** joins the frames with shapes on which the label is drawn one after the other. It
   ends on a frame with shapes that does not have the label, or at a gap of more than twice the
   usual spacing between frames with shapes, since nothing is known about the frames in the gap.
+  In a sample of clips, and in a video joined from clips, it ends with its clip, as an event does.
 - **Sizes** are outline areas for polygons and masks, box areas for boxes. Points and lines have
   none. Objects under 32 x 32 pixels are the "small" objects of COCO.
 - **Object positions** are counted on a grid of 32 columns. The number of rows follows the aspect

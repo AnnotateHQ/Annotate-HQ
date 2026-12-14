@@ -5,6 +5,8 @@ import {
   clipsSummary,
   framesInClips,
   joinClips,
+  joinedParts,
+  ratesOf,
   keptToClipOf,
   snapToClip,
   stepInClips,
@@ -83,5 +85,36 @@ describe('sampleClips', () => {
     expect(stepInClips(CLIPS, 195, 10)).toBe(405);
     expect(stepInClips(CLIPS, 700, 1)).toBe(700);
     expect(stepInClips(CLIPS, 100, -1)).toBe(100);
+  });
+});
+
+describe('a video joined from clips of other videos', () => {
+  it('gives its clips in its own frames, with where each comes from', () => {
+    expect(
+      joinedParts({
+        parts: [
+          { dataset_name: 'Case A', first: 10, last: 19, at: 0, frames: 10 },
+          { dataset_name: 'Case B', first: 30, last: 34, at: 10, frames: 5 },
+        ],
+      }),
+    ).toEqual({
+      clips: [
+        [0, 9],
+        [10, 14],
+      ],
+      sources: [
+        { name: 'Case A', first: 10, last: 19 },
+        { name: 'Case B', first: 30, last: 34 },
+      ],
+    });
+    expect(joinedParts(null)).toBeNull();
+    expect(joinedParts({ parts: [] })).toBeNull();
+  });
+
+  it('lists the frame rates of videos once each, lowest first', () => {
+    const fps = { a: 30, b: 25, c: 30000 / 1001, d: 29.97002997, e: null };
+    expect(ratesOf(['a', 'b'], fps)).toEqual([25, 30]);
+    expect(ratesOf(['c', 'd'], fps)).toHaveLength(1);
+    expect(ratesOf(['a', 'e', 'missing'], fps)).toEqual([30]);
   });
 });

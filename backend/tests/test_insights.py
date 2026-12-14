@@ -13,6 +13,8 @@
 
 import uuid
 
+import pytest
+
 from src.config import settings
 from src.db.engine import async_session_factory
 from src.models.annotation import AnnotationType
@@ -65,29 +67,33 @@ def test_events_on_a_reduced_frame_rate_last_until_the_next_kept_frame():
     assert kept_events(spans, [], 299) == spans
 
 
-def test_tags_of_a_label_with_no_other_event_between_them_are_one_event():
-    """A full-rate video tagged every 30th frame: the tags of a label up to
-    another event are one event; a long wait with nothing else tagged does
-    not split it."""
-    spans = [(A, 0, 0), (A, 30, 30), (A, 60, 60), (B, 90, 90), (B, 120, 120)]
-    spans += [(A, 150, 150), (A, 900, 900)]
-    assert joined_events(spans) == [(A, 0, 60), (B, 90, 120), (A, 150, 900)]
+def test_tags_of_a_label_are_one_event_only_when_they_touch():
+    """An event goes on from one frame to the next: a frame without the tag
+    ends it, whatever else is tagged."""
+    # Every 30th frame of a full-rate video tagged: each tag is its own event.
+    spans = [(A, 0, 0), (A, 30, 30), (B, 90, 90)]
+    assert joined_events(spans) == spans
+    # Two people's tags of one label, far apart with nothing between them.
+    assert joined_events([(A, 60, 79), (A, 300, 319)]) == [(A, 60, 79), (A, 300, 319)]
+    # Tags that touch or overlap are one event, whatever else is there.
+    assert joined_events([(A, 0, 10), (B, 5, 6), (A, 11, 20)]) == [(A, 0, 20), (B, 5, 6)]
+    assert joined_events([(A, 0, 10), (A, 5, 30), (A, 32, 40)]) == [(A, 0, 30), (A, 32, 40)]
+    # Two labels on the same frames: each its own event.
+    assert joined_events([(A, 0, 30), (B, 0, 30)]) == [(A, 0, 30), (B, 0, 30)]
     assert joined_events([]) == []
 
 
-def test_another_event_in_the_gap_splits_a_label_but_one_on_the_same_frames_does_not():
-    # Two labels side by side, on the same frames: each is one event.
-    side_by_side = [(A, 0, 0), (B, 0, 0), (A, 30, 30), (B, 30, 30)]
-    assert joined_events(side_by_side) == [(A, 0, 30), (B, 0, 30)]
-    # An event of another label that reaches into the gap splits it, even if
-    # it started before.
-    assert joined_events([(A, 0, 10), (B, 5, 20), (A, 40, 50)]) == [
-        (A, 0, 10),
-        (B, 5, 20),
-        (A, 40, 50),
+def test_tags_on_kept_frames_one_after_the_other_are_one_event():
+    """At 1 fps of a 30 fps video, tags on 60, 90 and 120 are one event up to
+    149; with frame 90 left untagged they are two."""
+    kept = list(range(0, 300, 30))
+    assert joined_events(kept_events([(A, 60, 60), (A, 90, 90), (A, 120, 120)], kept, 299)) == [
+        (A, 60, 149)
     ]
-    # Tags that touch or overlap are one event whatever else is there.
-    assert joined_events([(A, 0, 10), (B, 5, 6), (A, 11, 20)]) == [(A, 0, 20), (B, 5, 6)]
+    assert joined_events(kept_events([(A, 60, 60), (A, 120, 120)], kept, 299)) == [
+        (A, 60, 89),
+        (A, 120, 149),
+    ]
 
 
 def test_overlapping_events_of_one_label_count_a_frame_once():
@@ -115,6 +121,12 @@ def test_an_object_stretch_ends_on_a_frame_with_shapes_that_lacks_it():
     # Tracked on every frame: one stretch.
     assert object_stretches({f: {TOOL} for f in range(10, 20)}) == [(TOOL, 10, 19)]
     assert object_stretches({}) == []
+    # In a sample of clips a stretch ends with its clip: the frames between two clips are not
+    # in the sample.
+    two = {70: {TOOL}, 310: {TOOL}}
+    assert object_stretches(two) == [(TOOL, 70, 310)]
+    assert object_stretches(two, [(60, 79), (300, 319)]) == [(TOOL, 70, 70), (TOOL, 310, 310)]
+    assert object_stretches(two, [(60, 319)]) == [(TOOL, 70, 310)]
 
 
 def test_sizes_and_places_of_objects():
@@ -221,11 +233,46 @@ async def test_a_sample_at_a_reduced_frame_rate_sends_its_events_as_stretches(
     ]
 
 
-async def test_a_full_rate_sample_tagged_every_30th_frame_sends_its_phases_as_events(
+@pytest.mark.parametrize("mode", ["even", "random"])
+async def test_a_sample_of_kept_frames_sends_its_events_as_stretches(
+    project, set_dataset_row, mode
+):
+    """Evenly spaced or random frames count as a reduced frame rate does: each
+    tagged kept frame lasts until the next kept frame, so the same frames give
+    the same length whatever the kind of sample."""
+    await set_dataset_row(project["ds"]["id"], video_status="ready", frame_count=300, fps=30.0)
+    owner, ws_id, ds = project["owner"], project["ws"]["id"], project["ds"]["id"]
+    r = await owner.post(
+        f"/api/samples?dataset_id={ds}",
+        {"name": mode, "sampling_mode": mode, "sampling_percent": 10},
+    )
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    kept = sorted(r.json()["keyframes"]["frames"])
+    assert len(kept) == 30
+    if mode == "even":
+        assert kept[:8] == [0, 10, 20, 30, 40, 50, 60, 70]
+    bloody = await _event_label(owner, ws_id, "Bloody")
+    done = await _event_label(owner, ws_id, "Finished")
+    await saved_annotations(
+        owner,
+        sid,
+        [tag(sid, bloody, f, f) for f in kept[3:6]] + [tag(sid, done, kept[6], kept[6])],
+    )
+    r = await owner.get(f"/api/insights?workspace_id={ws_id}")
+    assert r.status_code == 200, r.text
+    [sample] = [s for s in r.json()["samples"] if s["sample_id"] == sid]
+    assert sample["events"] == [
+        {"label_id": bloody, "start": kept[3], "end": kept[6] - 1},
+        {"label_id": done, "start": kept[6], "end": kept[7] - 1},
+    ]
+
+
+async def test_a_full_rate_sample_sends_tags_with_a_gap_as_events_of_their_own(
     project, set_dataset_row
 ):
-    """Tags of a label one after the other, with no other event between them,
-    are one event on any sample."""
+    """On a sample of every frame, tags of a label are one event only when
+    they touch: tagged every 30th frame, each tag is an event."""
     await set_dataset_row(project["ds"]["id"], video_status="ready", frame_count=300, fps=30.0)
     owner, ws_id, ds = project["owner"], project["ws"]["id"], project["ds"]["id"]
     r = await owner.post(f"/api/samples?dataset_id={ds}", {"name": "Full video"})
@@ -236,13 +283,16 @@ async def test_a_full_rate_sample_tagged_every_30th_frame_sends_its_phases_as_ev
     await saved_annotations(
         owner,
         sid,
-        [tag(sid, bloody, f, f) for f in (0, 30, 60)] + [tag(sid, done, f, f) for f in (90, 120)],
+        [tag(sid, bloody, f, f) for f in (0, 30, 60)]
+        + [tag(sid, done, 90, 99), tag(sid, done, 100, 120)],
     )
     r = await owner.get(f"/api/insights?workspace_id={ws_id}")
     assert r.status_code == 200, r.text
     [sample] = [s for s in r.json()["samples"] if s["sample_id"] == sid]
     assert sample["events"] == [
-        {"label_id": bloody, "start": 0, "end": 60},
+        {"label_id": bloody, "start": 0, "end": 0},
+        {"label_id": bloody, "start": 30, "end": 30},
+        {"label_id": bloody, "start": 60, "end": 60},
         {"label_id": done, "start": 90, "end": 120},
     ]
 

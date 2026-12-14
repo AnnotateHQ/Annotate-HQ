@@ -19,7 +19,8 @@ import { annotatorIdsOf, reviewerIdsOf } from '@/lib/assignments';
 import { STATUS, STATUS_ORDER } from '@/lib/status';
 import { annotatorProgress } from '@/lib/annotatorProgress';
 import { isBlankName } from '@/lib/names';
-import { clipsSummary } from '@/lib/sampleClips';
+import { clipsCount, clipsSummary } from '@/lib/sampleClips';
+import { formatFps } from '@/lib/streamQuality';
 import { formatDate, formatDurationShort } from '@/lib/time';
 import { sentBackNotice, sentBackText } from '@/lib/sentBack';
 import { useAuthStore } from '@/stores/authStore';
@@ -202,6 +203,8 @@ interface Props {
   samples: Sample[];
   /** True for a CT scan: ranges are shown in slices, counted from 1. */
   slices?: boolean;
+  /** The video's frame rate, shown on a clips sample as on the others. */
+  fps?: number | null;
   members: OrganizationMember[];
   canManageAssignments: boolean;
   isLoading: boolean;
@@ -262,6 +265,7 @@ export default function SamplesTable({
   onDelete,
   rename,
   slices = false,
+  fps = null,
 }: Props) {
   const currentUserId = useAuthStore((s) => s.user?.id);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -539,11 +543,33 @@ export default function SamplesTable({
                           {/* Wraps between the items, never inside one, so
                               text such as "0m / logged" stays on one line. */}
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
-                            <span className="mono whitespace-nowrap" title={s.keyframes?.event}>
-                              {s.sample_type === 'clips'
-                                ? clipsSummary(s.keyframes?.clips ?? [], slices)
+                            <span
+                              className="mono whitespace-nowrap"
+                              title={
+                                s.keyframes?.clips
+                                  ? [
+                                      s.keyframes?.event,
+                                      clipsSummary(s.keyframes?.clips ?? [], slices),
+                                    ]
+                                      .filter(Boolean)
+                                      .join(': ')
+                                  : s.keyframes?.event
+                              }
+                            >
+                              {/* A sample of clips, also one at a reduced rate
+                                  (its rate follows): how many clips. */}
+                              {s.sample_type === 'clips' || s.keyframes?.clips
+                                ? clipsCount(s.keyframes?.clips ?? [], slices)
                                 : rangeText(s, slices)}
                             </span>
+                            {s.sample_type === 'clips' && !slices && (s.keyframes?.fps ?? fps) && (
+                              <>
+                                <span className="text-slate-300">·</span>
+                                <span className="mono whitespace-nowrap">
+                                  {formatFps(s.keyframes?.fps ?? fps)} fps
+                                </span>
+                              </>
+                            )}
                             {/* What a sampled sample kept: the target rate for
                                 fps sampling, otherwise the frame count (random
                                 or even sampling uses a percentage, not an fps).

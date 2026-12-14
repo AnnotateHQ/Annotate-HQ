@@ -22,12 +22,12 @@ const DATASET = {
 // kind arrives later), and the dialog's choices then follow.
 describe('CreateSampleDialog', () => {
   const client = testQueryClient();
-  const dialog = (isScan: boolean) => (
+  const dialog = (isScan: boolean, dataset: Dataset = DATASET) => (
     <QueryClientProvider client={client}>
       <CreateSampleDialog
         open
         onClose={() => {}}
-        dataset={DATASET}
+        dataset={dataset}
         samples={[]}
         isScan={isScan}
         naming={namingFor(isScan ? 'ct' : 'video')}
@@ -44,6 +44,30 @@ describe('CreateSampleDialog', () => {
     render(dialog(false));
     fireEvent.click(screen.getByRole('button', { name: 'Frame range' }));
     expect(screen.getByLabelText('Start frame')).toHaveValue(0);
+  });
+
+  // A video made of clips of other videos takes only the whole video: a
+  // range, a lower rate or sampled frames of it would be too hard to follow.
+  it('offers only the whole video of a video made of clips', async () => {
+    vi.mocked(createSample)
+      .mockReset()
+      .mockResolvedValue({ id: 's1' } as never);
+    const joined = {
+      ...DATASET,
+      made_from: { event: 'Cut', fps: 30, width: 160, height: 120, parts: [] },
+    } as unknown as Dataset;
+    render(dialog(false, joined));
+    for (const kind of ['Full video', 'Frame range', 'Reduce fps', 'Sampled'])
+      expect(screen.queryByRole('button', { name: kind })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Sample name'), { target: { value: 'Second pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(createSample).toHaveBeenCalledWith(
+        'd1',
+        expect.objectContaining({ sample_type: 'full_video', start_frame: 0 }),
+      ),
+    );
+    expect(vi.mocked(createSample).mock.calls[0]![1].sampling_mode).toBeUndefined();
   });
 
   // Sampled picks frames at random or evenly. A rate is chosen with Reduce fps.

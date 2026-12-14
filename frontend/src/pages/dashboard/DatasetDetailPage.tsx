@@ -29,6 +29,7 @@ import { extractErrorMessage, isNotFoundError } from '@/lib/apiErrors';
 import { forgetProcessingStart } from '@/lib/processingClock';
 import type { Dataset } from '@/types';
 import { formatNumber } from '@/lib/formatNumber';
+import MadeFromClips from '@/components/dashboard/MadeFromClips';
 
 /** What deleting a dataset removes, naming only what it has: a dataset whose file never
  *  arrived has no video or scan to remove. */
@@ -244,6 +245,7 @@ export default function DatasetDetailPage() {
           canReset={canManageAssignments}
           scan={dataset.media_kind === 'ct'}
           workspaceKind={route.workspace?.kind}
+          madeFromClips={dataset.made_from != null}
           onChange={() => {
             refreshSamples();
             // Refresh the workspace's dataset cards too. Otherwise an upload
@@ -252,6 +254,9 @@ export default function DatasetDetailPage() {
             void queryClient.invalidateQueries({ queryKey: ['datasets'] });
           }}
         />
+      )}
+      {dataset.made_from && (
+        <MadeFromClips madeFrom={dataset.made_from} orgSlug={orgSlug!} workspaceId={workspaceId!} />
       )}
       {dataset.stream_quality && (
         <StreamQualityDialog
@@ -310,6 +315,7 @@ export default function DatasetDetailPage() {
       {/* ═══ SAMPLES ═══ */}
       <SamplesTable
         slices={dataset.media_kind === 'ct'}
+        fps={dataset.fps}
         samples={samples}
         members={members}
         canManageAssignments={canManageAssignments}

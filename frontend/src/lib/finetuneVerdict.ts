@@ -26,7 +26,9 @@ const NONE: VerdictBadge = {
 
 /** With fewer test frames than this, the comparison with base SAM2 means
  *  nothing (a verdict such as "No gain vs base, won 0/1" would rest on a
- *  single frame). */
+ *  single frame). The AI service uses the same number for its verdict
+ *  (MIN_FRAMES_TO_JUDGE in finetune_eval.py); models it tested before that
+ *  can still carry a verdict on fewer frames, so the check stays here too. */
 const FRAMES_TO_JUDGE = 5;
 
 /** Tailwind classes for each verdict tone (chip next to a model name). */

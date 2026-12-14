@@ -12,7 +12,7 @@ import time
 import uuid
 from array import array
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import pairwise
 from typing import Any
@@ -188,6 +188,8 @@ class PacketScan:
     #: The total time the clock jumped by (gaps of a minute or more, and a
     #: hundred times the usual interval), minus one usual interval for each.
     jumped: float = 0.0
+    #: Every picture's timestamp, in order (picture_drift).
+    times: array | None = field(default=None, repr=False, compare=False)
 
 
 def _scan_timeout(filepath: str) -> float:
@@ -306,6 +308,7 @@ async def _scan_video_packets(filepath: str, timeout: float = 180.0) -> PacketSc
         gap_at=gap_at,
         typical_gap=typical,
         jumped=jumped,
+        times=array("d", ordered),
     )
 
 
@@ -319,6 +322,40 @@ _RATE_TOLERANCE = 0.005
 #: Rates above this in a header are a timestamp unit, not a frame rate
 #: (Matroska often gives 1000/1).
 _MAX_HEADER_RATE = 240
+
+
+def picture_drift(times: array | list[float], rate: float) -> float:
+    """How far, at most, a picture is shown from the time it has in the file,
+    in seconds. The stream shows picture k at k / rate from the first
+    (rung_build), while the sound keeps the file's own times. 0 for a file
+    whose pictures come exactly at its rate; one picture's length after a
+    picture the camera left out; more as a variable rate wanders from its
+    average."""
+    if len(times) < 2 or rate <= 0:
+        return 0.0
+    first = times[0]
+    return max(abs(t - first - k / rate) for k, t in enumerate(times))
+
+
+def sound_steps(times: array | list[float], rate: float) -> list[tuple[float, float]]:
+    """Where the sound must move to stay with the pictures. The stream shows
+    picture k at k / rate from the first (rung_build), while the sound has the
+    file's own times. Each step (t, shift): from t seconds after the first
+    picture, in the file's time, the sound is played ``shift`` seconds earlier.
+    The first step is (0, 0). A new one starts where a picture is more than
+    SOUND_STEP from where the last step puts it: where pictures were left out,
+    at the time the first missing one had, so the sound of the left-out
+    pictures is dropped with them."""
+    steps = [(0.0, 0.0)]
+    if len(times) < 2 or rate <= 0:
+        return steps
+    first, shift = times[0], 0.0
+    for k in range(1, len(times)):
+        here = times[k] - first - k / rate
+        if abs(here - shift) > SOUND_STEP:
+            shift = here
+            steps.append((min(times[k], times[k - 1] + 1 / rate) - first, here))
+    return steps
 
 
 def _stream_timing(
@@ -406,6 +443,8 @@ def _stream_timing(
         timing.update(fps=fps, rate=f"{fps:g}", vfr=True, gapless=False)
     timing["frame_count"] = frames
     timing["duration_seconds"] = frames / fps
+    timing["picture_drift"] = picture_drift(scan.times, fps) if scan.times is not None else None
+    timing["sound_steps"] = sound_steps(scan.times, fps) if scan.times is not None else None
     if cut and declared_length and declared_length > timing["duration_seconds"]:
         timing["cut_short_from"] = declared_length
     return timing
@@ -579,6 +618,17 @@ async def extract_video_metadata(filepath: str) -> dict:
         "timestamp_jump": timing["timestamp_jump"],
         "coded_size": [coded_width, coded_height],
         "sample_aspect_ratio": str(sample_aspect) if sample_aspect is not None else "1",
+        # Whether the file has sound (extract_sound reads its first track).
+        "sound": any(s.get("codec_type") == "audio" for s in info.get("streams", [])),
+        # When the first picture is shown, in the file's own time: where the
+        # sound kept starts.
+        "first_picture": scan.first if scan is not None else stream_start,
+        # How far a picture of the stream is from its time in the file, at
+        # most (picture_drift); None when the packets could not be read.
+        "picture_drift": timing.get("picture_drift"),
+        # Where the sound moves to stay with the pictures (sound_steps); None
+        # when the packets could not be read.
+        "sound_steps": timing.get("sound_steps"),
     }
 
 
@@ -615,6 +665,126 @@ async def run_command(cmd: list[str], timeout: float) -> tuple[int, bytes, bytes
         await proc.wait()
         raise
     return proc.returncode or 0, stdout, stderr
+
+
+#: A video's sound, in the folder of its streams: AAC in an MP4 file
+#: (extract_sound), which the editor plays beside the pictures. The streams
+#: themselves have no sound (transcode_to_hls explains why).
+SOUND_FILE = "sound.m4a"
+
+#: How far sound and picture may be apart: 45 ms, from which viewers notice
+#: them out of step (ITU-R BT.1359).
+SOUND_DRIFT_LIMIT = 0.045
+
+#: How far the pictures may wander from the sound before the sound is moved
+#: to follow them (sound_steps): half the limit, since the sound is moved by
+#: whole blocks of about 21 ms.
+SOUND_STEP = SOUND_DRIFT_LIMIT / 2
+
+#: The most moves the sound of a video may need. A file whose pictures wander
+#: more often keeps no sound (video_pipeline.SOUND_UNEVEN).
+MAX_SOUND_STEPS = 5000
+
+
+def _sound_times(first_picture: float, steps: list[tuple[float, float]]) -> str:
+    """The asetpts expression that places the sound on the stream's time:
+    time 0 at the first picture, each step's shift taken off from its time on
+    (sound_steps). The steps are chosen by halves, so the expression stays
+    shallow for thousands of them (ffmpeg refuses a deeply nested one)."""
+
+    def shift(lo: int, hi: int) -> str:
+        if hi - lo == 1:
+            return f"{steps[lo][1]:.9f}"
+        mid = (lo + hi) // 2
+        return f"if(lt(ld(0),{steps[mid][0]:.9f}),{shift(lo, mid)},{shift(mid, hi)})"
+
+    return f"st(0,T-({first_picture:.9f}));(ld(0)-({shift(0, len(steps))}))/TB"
+
+
+async def extract_sound(
+    source_path: str,
+    out_dir: str,
+    *,
+    first_picture: float,
+    duration: float,
+    steps: list[tuple[float, float]] | None = None,
+) -> bool:
+    """Write the sound of a video to ``out_dir``/SOUND_FILE, in step with its
+    stream: time 0 is the first picture. Sound from before it is left out and
+    a later start is filled with silence, so a file whose sound starts late
+    keeps the offset it has; the length is the stream's. Returns whether the
+    file was written.
+
+    The timestamps are read as they are in the file (-copyts), the same ones
+    the packet scan gives the first picture. The encoder's priming (about
+    21 ms of AAC) is marked in the MP4 file to be skipped, so playback starts
+    at the first real sample.
+
+    Where the pictures were left out or wander (``steps``, sound_steps), the
+    sound moves with them: the sound of left-out pictures is dropped, and a
+    picture that comes early is waited for in silence."""
+    out = os.path.join(out_dir, SOUND_FILE)
+    # Time 0 at the first picture; aresample then fills a late start with
+    # silence, drops what comes before, and fills gaps in the sound. Where the
+    # sound moves (steps), it drops or fills at once what the move leaves.
+    if steps and len(steps) > 1:
+        times = f"asetpts='{_sound_times(first_picture, steps)}',"
+        times += "aresample=async=1:min_hard_comp=0.01:first_pts=0,"
+    else:
+        times = f"asetpts=PTS-({first_picture:.9f})/TB,aresample=async=1:first_pts=0,"
+    tmp = os.path.join(out_dir, f".sound.{uuid.uuid4().hex}.m4a")
+    cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-copyts",
+        *SOURCE_INPUT_GUARD,
+        "-i",
+        source_path,
+        # The first sound track, without the pictures.
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+        # Mono stays mono; more channels than two are mixed down to stereo.
+        "-af",
+        times + "aformat=channel_layouts=mono|stereo",
+        "-t",
+        f"{max(0.0, duration):.6f}",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        "-f",
+        "mp4",
+        tmp,
+    ]
+    try:
+        rc, _out, err = await run_command(cmd, timeout=_scan_timeout(source_path))
+    except OSError:
+        # Too long (TimeoutError), or ffmpeg could not be started.
+        logger.warning("The sound of %s could not be read in time", source_path, exc_info=True)
+        rc, err = -1, b""
+    try:
+        written = rc == 0 and await asyncio.to_thread(os.path.getsize, tmp) > 0
+    except OSError:
+        written = False
+    if written:
+        await asyncio.to_thread(os.replace, tmp, out)
+        return True
+    if rc > 0:
+        logger.warning("The sound of %s could not be read: %s", source_path, err[-500:])
+    with contextlib.suppress(OSError):
+        os.remove(tmp)
+    return False
 
 
 async def _run_proc(cmd: list[str], timeout: float = 90.0) -> tuple[int, str]:
@@ -794,8 +964,6 @@ async def analyze_source_integrity(filepath: str, meta: dict) -> tuple[list[str]
                 f"Frame count ({header_frames}) doesn't match durationxfps (~{int(expected)}); "
                 f"timestamps may be irregular."
             )
-    if 0 < fps < 5:
-        warnings.append(f"Low frame rate ({fps:g} fps): playback and scrubbing will be coarse.")
     tracks = meta.get("video_tracks") or 1
     if tracks > 1:
         warnings.append(
@@ -1542,12 +1710,12 @@ async def transcode_to_hls(
                 # at the first one's rate.
                 "-map",
                 f"0:{VIDEO_TRACK}",
-                # Pictures only. The editor's player is always muted, and
-                # sound would shift the frames: an AAC track starts about 21 ms
-                # before its pictures (the encoder's priming), the player
-                # counts from the earlier of the two, and every picture of a
-                # video with sound would come one frame late (up to three at
-                # 120 fps).
+                # Pictures only: the sound is a file of its own
+                # (extract_sound), played beside them. In the streams it would
+                # shift the frames: an AAC track starts about 21 ms before its
+                # pictures (the encoder's priming), the player counts from the
+                # earlier of the two, and every picture of a video with sound
+                # would come one frame late (up to three at 120 fps).
                 "-an",
                 "-sn",
                 "-dn",
